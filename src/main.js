@@ -6,11 +6,24 @@ import { cpp } from '@codemirror/lang-cpp';
 import { oneDark } from '@codemirror/theme-one-dark';
 import './styles.css';
 import { defaultFiles, EXAMPLES } from './examples.js';
-import { loadSavedProjects, saveSavedProject } from './projects.js';
+import {
+  loadWorkspace, getNodeById, getNodePath, getChildren, getAllFolders,
+  getDescendantIds, isDescendant, createFolder, createFile, upsertFile,
+  saveFilesAsFolder, updateFileContent, renameNode, moveNode, deleteNode,
+  toggleFolderExpanded, expandAncestors, isHeaderFile, isSourceFile,
+  getHeaderFilesForCompilation,
+} from './workspace.js';
 import { makeEventBuffer, makeStdinBuffer, pushEvent, pushStdin, resetEvents, resetStdin, EventType } from './shared.js';
 
 const $ = (id) => document.getElementById(id);
-let files = defaultFiles();
+let workspace = loadWorkspace();
+let selectedFolderId = null;
+let filterQuery = '';
+let draggedNodeId = null;
+let autoSaveTimer = null;
+let syncingEditor = false;
+
+let files = defaultFiles().map(f => ({ ...f, nodeId: null, path: null }));
 let active = 0;
 let bgCanvas, frameCanvas, ctxBg, ctxFrame, targetCtx;
 let bestFrame, ctxBest; // Most complete frame, restored after main() destroys local sprites.
@@ -35,144 +48,880 @@ const view = new EditorView({
     keymap.of([{ key: 'Tab', run: insertFourSpaces, shift: indentLess }]),
     basicSetup, cpp(), indentUnit.of('    '), oneDark,
     EditorView.updateListener.of(u => {
-      if (u.docChanged) files[active].content = u.state.doc.toString();
+      if (u.docChanged && !syncingEditor) {
+        files[active].content = u.state.doc.toString();
+        if (files[active].nodeId) scheduleAutoSave();
+      }
     }),
     EditorView.theme({ '&': { fontSize: 'var(--editor-font-size, 13px)' }, '.cm-content': { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' } }),
   ],
   parent: $('editor'),
 });
 
+const DEFAULT_CPP_TEMPLATE = `#include <simplecpp>\n\nint main() {\n    \n    return 0;\n}\n`;
+
+function scheduleAutoSave() {
+  if (autoSaveTimer) clearTimeout(autoSaveTimer);
+  autoSaveTimer = setTimeout(() => {
+    autoSaveTimer = null;
+    flushAutoSave();
+  }, 250);
+}
+
+function flushAutoSave() {
+  if (autoSaveTimer) {
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+  }
+  if (files[active]) files[active].content = view.state.doc.toString();
+  for (const f of files) {
+    if (f.nodeId) updateFileContent(workspace, f.nodeId, f.content);
+  }
+}
+window.addEventListener('beforeunload', flushAutoSave);
+
+function updateEditorFooter() {
+  const cur = files[active];
+  const label = cur && cur.path ? `${cur.path} · ` : '';
+  $('editor-foot').textContent = `${label}C++17/C++20 · compiled entirely in your browser`;
+}
+
 function renderTabs() {
   const box = $('file-tabs');
   box.innerHTML = '';
+  const nameCounts = new Map();
+  for (const f of files) nameCounts.set(f.name, (nameCounts.get(f.name) || 0) + 1);
+
   files.forEach((f, i) => {
     const tab = document.createElement('div');
     tab.className = 'tab' + (i === active ? ' active' : '');
+    if (f.path) tab.title = f.path;
     const name = document.createElement('span');
-    name.textContent = f.name;
+    name.textContent = (nameCounts.get(f.name) > 1 && f.path) ? f.path : f.name;
     name.onclick = () => selectFile(i);
     tab.appendChild(name);
     const close = document.createElement('button');
     close.className = 'tab-close';
     close.textContent = '×';
-    close.title = 'Close file';
+    close.title = 'Close tab';
     close.onclick = (e) => { e.stopPropagation(); removeFile(i); };
     tab.appendChild(close);
     box.appendChild(tab);
   });
+  updateEditorFooter();
+}
+
+function syncEditorFromActive() {
+  syncingEditor = true;
+  try {
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: files[active].content } });
+  } finally {
+    syncingEditor = false;
+  }
+  renderTabs();
+  renderFileTree();
 }
 
 function selectFile(i) {
-  files[active].content = view.state.doc.toString();
+  flushAutoSave();
   active = Math.max(0, Math.min(i, files.length - 1));
-  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: files[active].content } });
-  renderTabs();
+  syncEditorFromActive();
   view.focus();
 }
 
 function removeFile(i) {
   if (files.length === 1) return;
+  flushAutoSave();
   files.splice(i, 1);
   if (active >= files.length) active = files.length - 1;
-  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: files[active].content } });
-  renderTabs();
+  syncEditorFromActive();
 }
 
-$('new-file').onclick = () => {
-  const name = prompt('New file name (e.g. utils.cpp or utils.h):', 'new.cpp');
-  if (!name) return;
-  if (files.some(f => f.name === name)) { alert('That file already exists.'); return; }
-  files[active].content = view.state.doc.toString();
-  files.push({ name, content: '' });
-  active = files.length - 1;
-  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' } });
-  renderTabs();
-  view.focus();
-};
+/* ---------------- modal dialog ---------------- */
+const modal = $('workspace-modal');
+const modalForm = $('ws-modal-form');
+const modalTitle = $('ws-modal-title');
+const modalBody = $('ws-modal-body');
+const modalError = $('ws-modal-error');
+const modalSubmit = $('ws-modal-submit');
+const modalCancel = $('ws-modal-cancel');
 
+let modalHandler = null;
+modalCancel.onclick = () => modal.close();
+modal.addEventListener('close', () => { modalHandler = null; });
+modalForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (!modalHandler) { modal.close(); return; }
+  modalError.hidden = true;
+  modalError.textContent = '';
+  try {
+    modalHandler();
+    modal.close();
+  } catch (err) {
+    modalError.textContent = (err && err.message) || String(err);
+    modalError.hidden = false;
+  }
+});
+
+function buildFolderSelect(defaultFolderId = null, excludeIds = new Set()) {
+  const sel = document.createElement('select');
+  sel.id = 'ws-modal-folder';
+  const rootOpt = document.createElement('option');
+  rootOpt.value = '';
+  rootOpt.textContent = '/ (Root)';
+  sel.appendChild(rootOpt);
+  for (const folder of getAllFolders(workspace)) {
+    if (excludeIds.has(folder.id)) continue;
+    const opt = document.createElement('option');
+    opt.value = folder.id;
+    opt.textContent = `${'  '.repeat(folder.depth)}📁 ${folder.path}`;
+    sel.appendChild(opt);
+  }
+  sel.value = (defaultFolderId && !excludeIds.has(defaultFolderId)) ? defaultFolderId : '';
+  return sel;
+}
+
+function openModal({ title, submitLabel = 'OK', danger = false, build, onSubmit }) {
+  modalTitle.textContent = title;
+  modalBody.innerHTML = '';
+  modalError.hidden = true;
+  modalError.textContent = '';
+  modalSubmit.textContent = submitLabel;
+  modalSubmit.className = danger ? 'danger-btn' : 'primary';
+  const controls = build(modalBody) || {};
+  modalHandler = () => onSubmit(controls);
+  modal.showModal();
+  if (controls.focus) {
+    controls.focus.focus();
+    if (controls.selectRange && typeof controls.focus.setSelectionRange === 'function') {
+      controls.focus.setSelectionRange(controls.selectRange[0], controls.selectRange[1]);
+    } else if (typeof controls.focus.select === 'function') {
+      controls.focus.select();
+    }
+  }
+}
+
+/* ---------------- examples dropdown ---------------- */
 const select = $('example-select');
-let savedProjects = loadSavedProjects();
+let currentExampleName = 'Blank';
 
-function renderProjectOptions(selected) {
+function renderExampleOptions(selected) {
   select.innerHTML = '';
-  const exampleGroup = document.createElement('optgroup');
-  exampleGroup.label = 'Examples';
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = '— Saved file —';
+  placeholder.hidden = true;
+  placeholder.disabled = true;
+  select.appendChild(placeholder);
+
   for (const name of Object.keys(EXAMPLES)) {
     const opt = document.createElement('option');
     opt.value = opt.textContent = name;
-    exampleGroup.appendChild(opt);
+    select.appendChild(opt);
   }
-  select.appendChild(exampleGroup);
-
-  if (savedProjects.length) {
-    const savedGroup = document.createElement('optgroup');
-    savedGroup.label = 'Saved projects';
-    for (const project of savedProjects) {
-      const opt = document.createElement('option');
-      opt.value = opt.textContent = project.name;
-      savedGroup.appendChild(opt);
-    }
-    select.appendChild(savedGroup);
+  if (selected && Object.prototype.hasOwnProperty.call(EXAMPLES, selected)) {
+    select.value = selected;
+  } else {
+    select.value = '';
   }
-
-  if (selected && [...select.options].some(o => o.value === selected)) select.value = selected;
-  else select.selectedIndex = 0;
 }
 
-function loadProject(name) {
-  let projectFiles;
-  let activeFile;
-  if (Object.prototype.hasOwnProperty.call(EXAMPLES, name)) {
-    projectFiles = EXAMPLES[name];
-  } else {
-    const saved = savedProjects.find(p => p.name === name);
-    if (!saved) return false;
-    projectFiles = saved.files;
-    activeFile = saved.activeFile;
-  }
-  files = projectFiles.map(f => ({ ...f }));
-  const activeIndex = activeFile ? files.findIndex(f => f.name === activeFile) : 0;
-  active = activeIndex >= 0 ? activeIndex : 0;
-  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: files[active].content } });
-  renderTabs();
+function loadExample(name) {
+  if (!Object.prototype.hasOwnProperty.call(EXAMPLES, name)) return false;
+  flushAutoSave();
+  currentExampleName = name;
+  files = EXAMPLES[name].map(f => ({ name: f.name, content: f.content, nodeId: null, path: null }));
+  active = 0;
+  select.value = name;
+  syncEditorFromActive();
   clearAll();
   return true;
 }
 
-renderProjectOptions('Blank');
-select.onchange = () => { loadProject(select.value); };
+renderExampleOptions('Blank');
+select.onchange = () => { if (select.value) loadExample(select.value); };
+
+/* ---------------- saved files sidebar ---------------- */
+const ICON_FOLDER = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4.5l1.5 1.8h7v7.7h-13z" fill="currentColor" opacity="0.2" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
+const ICON_FILE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5h6.5L13 5v9.5H3zM9.5 1.5V5H13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
+const ICON_NEW_FILE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5h6.5L13 5v9.5H3zM9.5 1.5V5H13M8 7.5v4M6 9.5h4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ICON_NEW_FOLDER = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4.5l1.5 1.8h7v7.7h-13zM8 7.3v3.8M6.1 9.2h3.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ICON_OPEN_FOLDER = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><line x1="2" y1="6" x2="14" y2="6" stroke="currentColor" stroke-width="1.3"/></svg>';
+const ICON_ADD_TAB = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+const ICON_MOVE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13L13 3M7 3h6v6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ICON_RENAME = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11 2.5l2.5 2.5-8 8H3v-2.5z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
+const ICON_DELETE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+
+function syncOpenTabsFromWorkspace() {
+  for (const tab of files) {
+    if (!tab.nodeId) continue;
+    const node = getNodeById(workspace, tab.nodeId);
+    if (node && node.type === 'file') {
+      tab.name = node.name;
+      tab.path = getNodePath(workspace, node.id);
+    }
+  }
+  renderTabs();
+}
+
+function openWorkspaceFile(nodeId, { append = false } = {}) {
+  const node = getNodeById(workspace, nodeId);
+  if (!node || node.type !== 'file') return;
+  flushAutoSave();
+
+  const existingIdx = files.findIndex(f => f.nodeId === nodeId);
+  if (existingIdx >= 0) {
+    active = existingIdx;
+    selectedFolderId = node.parentId ?? null;
+    syncEditorFromActive();
+    view.focus();
+    return;
+  }
+
+  const entry = {
+    name: node.name,
+    content: node.content,
+    nodeId: node.id,
+    path: getNodePath(workspace, node.id),
+  };
+
+  if (append) {
+    files.push(entry);
+    active = files.length - 1;
+  } else {
+    files = [entry];
+    active = 0;
+    clearAll();
+  }
+  currentExampleName = null;
+  select.value = '';
+  selectedFolderId = node.parentId ?? null;
+  expandAncestors(workspace, node.id);
+  syncEditorFromActive();
+  setStatus(`Opened ${entry.path}.`);
+  view.focus();
+}
+
+function openFolderFiles(folderId) {
+  const folder = getNodeById(workspace, folderId);
+  if (!folder || folder.type !== 'folder') return;
+  const directFiles = getChildren(workspace, folderId).filter(n => n.type === 'file');
+  if (!directFiles.length) {
+    setStatus(`Folder "${folder.name}" has no files to open.`, 'error');
+    return;
+  }
+  flushAutoSave();
+  files = directFiles.map(n => ({
+    name: n.name,
+    content: n.content,
+    nodeId: n.id,
+    path: getNodePath(workspace, n.id),
+  }));
+  const mainIdx = files.findIndex(f => /^main\.(cpp|cc|cxx|c)$/i.test(f.name));
+  const cppIdx = files.findIndex(f => isSourceFile(f.name));
+  active = mainIdx >= 0 ? mainIdx : (cppIdx >= 0 ? cppIdx : 0);
+  currentExampleName = null;
+  select.value = '';
+  selectedFolderId = folderId;
+  expandAncestors(workspace, folderId);
+  clearAll();
+  syncEditorFromActive();
+  setStatus(`Opened ${files.length} file${files.length === 1 ? '' : 's'} from ${getNodePath(workspace, folderId)}.`);
+  view.focus();
+}
+
+function promptNewFile(parentId = selectedFolderId) {
+  openModal({
+    title: 'New file',
+    submitLabel: 'Create',
+    build(body) {
+      const nameField = document.createElement('div');
+      nameField.className = 'ws-field';
+      nameField.innerHTML = '<label for="ws-modal-name">File name (e.g. hello.cpp or utils.h)</label>';
+      const input = document.createElement('input');
+      input.id = 'ws-modal-name';
+      input.type = 'text';
+      input.placeholder = 'hello.cpp';
+      input.autocomplete = 'off';
+      nameField.appendChild(input);
+      body.appendChild(nameField);
+
+      const folderField = document.createElement('div');
+      folderField.className = 'ws-field';
+      folderField.innerHTML = '<label for="ws-modal-folder">Folder</label>';
+      const folderSel = buildFolderSelect(parentId);
+      folderField.appendChild(folderSel);
+      body.appendChild(folderField);
+      return { input, folderSel, focus: input };
+    },
+    onSubmit({ input, folderSel }) {
+      const targetFolder = folderSel.value || null;
+      const rawName = input.value.trim();
+      const initialContent = isHeaderFile(rawName) ? '' : DEFAULT_CPP_TEMPLATE;
+      const node = createFile(workspace, targetFolder, rawName, initialContent);
+      openWorkspaceFile(node.id, { append: false });
+      setStatus(`Created ${getNodePath(workspace, node.id)}.`);
+    },
+  });
+}
+
+function promptNewFolder(parentId = selectedFolderId) {
+  openModal({
+    title: parentId ? `New subfolder in "${getNodeById(workspace, parentId)?.name || ''}"` : 'New folder',
+    submitLabel: 'Create',
+    build(body) {
+      const nameField = document.createElement('div');
+      nameField.className = 'ws-field';
+      nameField.innerHTML = '<label for="ws-modal-name">Folder name</label>';
+      const input = document.createElement('input');
+      input.id = 'ws-modal-name';
+      input.type = 'text';
+      input.placeholder = 'Lab 1';
+      input.autocomplete = 'off';
+      nameField.appendChild(input);
+      body.appendChild(nameField);
+
+      const folderField = document.createElement('div');
+      folderField.className = 'ws-field';
+      folderField.innerHTML = '<label for="ws-modal-folder">Parent folder</label>';
+      const folderSel = buildFolderSelect(parentId);
+      folderField.appendChild(folderSel);
+      body.appendChild(folderField);
+      return { input, folderSel, focus: input };
+    },
+    onSubmit({ input, folderSel }) {
+      const folder = createFolder(workspace, folderSel.value || null, input.value);
+      selectedFolderId = folder.id;
+      renderFileTree();
+      setStatus(`Created folder ${getNodePath(workspace, folder.id)}.`);
+    },
+  });
+}
+
+function promptRenameNode(nodeId) {
+  const node = getNodeById(workspace, nodeId);
+  if (!node) return;
+  openModal({
+    title: `Rename ${node.type}`,
+    submitLabel: 'Rename',
+    build(body) {
+      const field = document.createElement('div');
+      field.className = 'ws-field';
+      field.innerHTML = `<label for="ws-modal-name">New ${node.type} name</label>`;
+      const input = document.createElement('input');
+      input.id = 'ws-modal-name';
+      input.type = 'text';
+      input.value = node.name;
+      input.autocomplete = 'off';
+      field.appendChild(input);
+      body.appendChild(field);
+      const dot = node.type === 'file' ? node.name.lastIndexOf('.') : -1;
+      const selectRange = dot > 0 ? [0, dot] : [0, node.name.length];
+      return { input, focus: input, selectRange };
+    },
+    onSubmit({ input }) {
+      renameNode(workspace, nodeId, input.value);
+      syncOpenTabsFromWorkspace();
+      renderFileTree();
+      setStatus(`Renamed to ${getNodePath(workspace, nodeId)}.`);
+    },
+  });
+}
+
+function promptMoveNode(nodeId) {
+  const node = getNodeById(workspace, nodeId);
+  if (!node) return;
+  const exclude = new Set();
+  if (node.type === 'folder') {
+    exclude.add(node.id);
+    for (const id of getDescendantIds(workspace, node.id)) exclude.add(id);
+  }
+  openModal({
+    title: `Move "${node.name}"`,
+    submitLabel: 'Move',
+    build(body) {
+      const field = document.createElement('div');
+      field.className = 'ws-field';
+      field.innerHTML = '<label for="ws-modal-folder">Destination folder</label>';
+      const folderSel = buildFolderSelect(node.parentId, exclude);
+      field.appendChild(folderSel);
+      body.appendChild(field);
+      return { folderSel, focus: folderSel };
+    },
+    onSubmit({ folderSel }) {
+      moveNode(workspace, nodeId, folderSel.value || null);
+      syncOpenTabsFromWorkspace();
+      renderFileTree();
+      setStatus(`Moved to ${getNodePath(workspace, nodeId)}.`);
+    },
+  });
+}
+
+function promptDeleteNode(nodeId) {
+  const node = getNodeById(workspace, nodeId);
+  if (!node) return;
+  const descCount = node.type === 'folder' ? getDescendantIds(workspace, node.id).size : 0;
+  const detail = descCount > 0
+    ? `Delete folder "${node.name}" and its ${descCount} nested item${descCount === 1 ? '' : 's'}?`
+    : `Delete ${node.type} "${node.name}"?`;
+  openModal({
+    title: `Delete ${node.type}`,
+    submitLabel: 'Delete',
+    danger: true,
+    build(body) {
+      const p = document.createElement('p');
+      p.className = 'ws-modal-msg';
+      p.textContent = detail;
+      body.appendChild(p);
+      return {};
+    },
+    onSubmit() {
+      const path = getNodePath(workspace, nodeId);
+      const removed = new Set(deleteNode(workspace, nodeId));
+      if (selectedFolderId && removed.has(selectedFolderId)) selectedFolderId = null;
+
+      const hadDeletedTab = files.some(f => f.nodeId && removed.has(f.nodeId));
+      if (hadDeletedTab) {
+        files = files.filter(f => !f.nodeId || !removed.has(f.nodeId));
+        if (!files.length) {
+          loadExample('Blank');
+        } else {
+          if (active >= files.length) active = files.length - 1;
+          syncEditorFromActive();
+        }
+      } else {
+        renderFileTree();
+      }
+      setStatus(`Deleted ${path}.`);
+    },
+  });
+}
+
+function makeActionButton(iconHtml, title, onClick, extraClass = '') {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'tree-act' + (extraClass ? ' ' + extraClass : '');
+  btn.title = title;
+  btn.setAttribute('aria-label', title);
+  btn.innerHTML = iconHtml;
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    onClick(e);
+  };
+  return btn;
+}
+
+function renderFileTree() {
+  const container = $('file-tree');
+  container.innerHTML = '';
+  const query = filterQuery.trim().toLowerCase();
+
+  if (!workspace.nodes.length) {
+    const empty = document.createElement('div');
+    empty.className = 'tree-empty';
+    empty.innerHTML = '<p>No saved files yet. Create a file or folder, or click Save in the editor.</p>';
+    const actions = document.createElement('div');
+    actions.className = 'tree-empty-actions';
+    const bFile = document.createElement('button');
+    bFile.type = 'button';
+    bFile.textContent = '+ New .cpp';
+    bFile.onclick = () => promptNewFile(null);
+    const bFolder = document.createElement('button');
+    bFolder.type = 'button';
+    bFolder.textContent = '+ New folder';
+    bFolder.onclick = () => promptNewFolder(null);
+    actions.append(bFile, bFolder);
+    empty.appendChild(actions);
+    container.appendChild(empty);
+    return;
+  }
+
+  // When filtering, show every matching node plus its ancestor folders.
+  let visibleIds = null;
+  if (query) {
+    visibleIds = new Set();
+    for (const node of workspace.nodes) {
+      const path = getNodePath(workspace, node.id).toLowerCase();
+      if (node.name.toLowerCase().includes(query) || path.includes(query)) {
+        visibleIds.add(node.id);
+        let cur = node.parentId ? getNodeById(workspace, node.parentId) : null;
+        while (cur) {
+          visibleIds.add(cur.id);
+          cur = cur.parentId ? getNodeById(workspace, cur.parentId) : null;
+        }
+      }
+    }
+    if (!visibleIds.size) {
+      const empty = document.createElement('div');
+      empty.className = 'tree-empty';
+      empty.innerHTML = '<p>No saved files match your filter.</p>';
+      container.appendChild(empty);
+      return;
+    }
+  }
+
+  const activeNodeId = files[active]?.nodeId || null;
+
+  function renderBranch(parentId, depth) {
+    const children = getChildren(workspace, parentId);
+    for (const node of children) {
+      if (visibleIds && !visibleIds.has(node.id)) continue;
+      const row = document.createElement('div');
+      row.className = 'tree-row';
+      row.style.setProperty('--depth', String(depth));
+      row.dataset.id = node.id;
+      row.dataset.type = node.type;
+      row.dataset.path = getNodePath(workspace, node.id);
+      row.setAttribute('role', 'treeitem');
+      row.draggable = true;
+
+      if (node.type === 'folder') {
+        const isExpanded = !!query || workspace.expanded.includes(node.id);
+        row.setAttribute('aria-expanded', String(isExpanded));
+        if (selectedFolderId === node.id) row.classList.add('selected-folder');
+
+        const chev = document.createElement('span');
+        chev.className = 'tree-chevron' + (isExpanded ? ' expanded' : '');
+        chev.textContent = '▸';
+        row.appendChild(chev);
+
+        const icon = document.createElement('span');
+        icon.className = 'tree-icon folder';
+        icon.innerHTML = ICON_FOLDER;
+        row.appendChild(icon);
+
+        const label = document.createElement('span');
+        label.className = 'tree-label';
+        label.textContent = node.name;
+        label.title = getNodePath(workspace, node.id);
+        row.appendChild(label);
+
+        const actions = document.createElement('span');
+        actions.className = 'tree-row-actions';
+        actions.append(
+          makeActionButton(ICON_NEW_FILE, `New file in ${node.name}`, () => promptNewFile(node.id)),
+          makeActionButton(ICON_NEW_FOLDER, `New subfolder in ${node.name}`, () => promptNewFolder(node.id)),
+          makeActionButton(ICON_OPEN_FOLDER, `Open all files in ${node.name}`, () => openFolderFiles(node.id)),
+          makeActionButton(ICON_RENAME, `Rename ${node.name}`, () => promptRenameNode(node.id)),
+          makeActionButton(ICON_DELETE, `Delete ${node.name}`, () => promptDeleteNode(node.id), 'danger'),
+        );
+        row.appendChild(actions);
+
+        row.onclick = () => {
+          selectedFolderId = node.id;
+          toggleFolderExpanded(workspace, node.id);
+          renderFileTree();
+        };
+
+        // Allow dropping files or folders onto this folder row.
+        row.addEventListener('dragover', (e) => {
+          if (!draggedNodeId || draggedNodeId === node.id) return;
+          const dragged = getNodeById(workspace, draggedNodeId);
+          if (!dragged) return;
+          if (dragged.type === 'folder' && isDescendant(workspace, node.id, dragged.id)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'move';
+          row.classList.add('drag-over');
+        });
+        row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
+        row.addEventListener('drop', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          row.classList.remove('drag-over');
+          if (!draggedNodeId) return;
+          try {
+            moveNode(workspace, draggedNodeId, node.id);
+            syncOpenTabsFromWorkspace();
+            renderFileTree();
+            setStatus(`Moved to ${getNodePath(workspace, draggedNodeId)}.`);
+          } catch (err) {
+            setStatus((err && err.message) || String(err), 'error');
+          }
+          draggedNodeId = null;
+        });
+
+        row.addEventListener('dragstart', (e) => {
+          draggedNodeId = node.id;
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', node.id);
+        });
+        row.addEventListener('dragend', () => {
+          draggedNodeId = null;
+          container.classList.remove('drag-over-root');
+        });
+
+        container.appendChild(row);
+        if (isExpanded) renderBranch(node.id, depth + 1);
+      } else {
+        if (activeNodeId === node.id) row.classList.add('active-file');
+
+        const spacer = document.createElement('span');
+        spacer.className = 'tree-chevron';
+        row.appendChild(spacer);
+
+        const icon = document.createElement('span');
+        icon.className = 'tree-icon ' + (isHeaderFile(node.name) ? 'header' : 'cpp');
+        icon.innerHTML = ICON_FILE;
+        row.appendChild(icon);
+
+        const label = document.createElement('span');
+        label.className = 'tree-label';
+        label.textContent = node.name;
+        label.title = getNodePath(workspace, node.id);
+        row.appendChild(label);
+
+        const actions = document.createElement('span');
+        actions.className = 'tree-row-actions';
+        actions.append(
+          makeActionButton(ICON_ADD_TAB, `Open ${node.name} in new tab`, () => openWorkspaceFile(node.id, { append: true })),
+          makeActionButton(ICON_MOVE, `Move ${node.name}`, () => promptMoveNode(node.id)),
+          makeActionButton(ICON_RENAME, `Rename ${node.name}`, () => promptRenameNode(node.id)),
+          makeActionButton(ICON_DELETE, `Delete ${node.name}`, () => promptDeleteNode(node.id), 'danger'),
+        );
+        row.appendChild(actions);
+
+        row.onclick = (e) => {
+          const append = e.ctrlKey || e.metaKey || (isHeaderFile(node.name) && files.some(f => isSourceFile(f.name)));
+          openWorkspaceFile(node.id, { append });
+        };
+
+        row.addEventListener('dragstart', (e) => {
+          draggedNodeId = node.id;
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', node.id);
+        });
+        row.addEventListener('dragend', () => {
+          draggedNodeId = null;
+          container.classList.remove('drag-over-root');
+        });
+
+        container.appendChild(row);
+      }
+    }
+  }
+
+  renderBranch(null, 0);
+}
+
+const fileTreeEl = $('file-tree');
+fileTreeEl.addEventListener('click', (e) => {
+  if (e.target === fileTreeEl) {
+    selectedFolderId = null;
+    renderFileTree();
+  }
+});
+fileTreeEl.addEventListener('dragover', (e) => {
+  if (!draggedNodeId) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  fileTreeEl.classList.add('drag-over-root');
+});
+fileTreeEl.addEventListener('dragleave', (e) => {
+  if (e.target === fileTreeEl) fileTreeEl.classList.remove('drag-over-root');
+});
+fileTreeEl.addEventListener('drop', (e) => {
+  e.preventDefault();
+  fileTreeEl.classList.remove('drag-over-root');
+  if (!draggedNodeId) return;
+  try {
+    moveNode(workspace, draggedNodeId, null);
+    syncOpenTabsFromWorkspace();
+    renderFileTree();
+    setStatus(`Moved to ${getNodePath(workspace, draggedNodeId)}.`);
+  } catch (err) {
+    setStatus((err && err.message) || String(err), 'error');
+  }
+  draggedNodeId = null;
+});
+
+$('sidebar-new-file').onclick = () => promptNewFile(selectedFolderId);
+$('sidebar-new-folder').onclick = () => promptNewFolder(selectedFolderId);
+$('sidebar-search').addEventListener('input', (e) => {
+  filterQuery = e.target.value;
+  renderFileTree();
+});
+
+$('toggle-sidebar').onclick = () => {
+  const collapsed = $('app').classList.toggle('sidebar-collapsed');
+  $('toggle-sidebar').setAttribute('aria-expanded', String(!collapsed));
+  mainSplitter.refresh();
+  view.requestMeasure();
+};
+
+$('new-file').onclick = () => {
+  const activeNode = files[active]?.nodeId ? getNodeById(workspace, files[active].nodeId) : null;
+  const activeParentId = activeNode ? activeNode.parentId : null;
+  const isSavedContext = !!activeNode;
+
+  openModal({
+    title: 'New tab file',
+    submitLabel: 'Add',
+    build(body) {
+      const field = document.createElement('div');
+      field.className = 'ws-field';
+      field.innerHTML = '<label for="ws-modal-name">File name (e.g. utils.cpp or utils.h)</label>';
+      const input = document.createElement('input');
+      input.id = 'ws-modal-name';
+      input.type = 'text';
+      input.value = 'new.cpp';
+      input.autocomplete = 'off';
+      field.appendChild(input);
+      body.appendChild(field);
+      return { input, focus: input, selectRange: [0, 3] };
+    },
+    onSubmit({ input }) {
+      const name = input.value.trim();
+      if (!name) throw new Error('File name cannot be empty.');
+      if (files.some(f => f.name.toLowerCase() === name.toLowerCase())) {
+        throw new Error('That file is already open.');
+      }
+      flushAutoSave();
+      if (isSavedContext) {
+        const node = createFile(workspace, activeParentId, name, '', { autoExt: false });
+        files.push({
+          name: node.name,
+          content: node.content,
+          nodeId: node.id,
+          path: getNodePath(workspace, node.id),
+        });
+      } else {
+        files.push({ name, content: '', nodeId: null, path: null });
+      }
+      active = files.length - 1;
+      syncEditorFromActive();
+      view.focus();
+    },
+  });
+};
 
 function saveCurrentProject() {
-  files[active].content = view.state.doc.toString();
-  const answer = prompt('Save project as:', 'My project');
-  if (answer === null) {
-    setStatus('Save cancelled.');
+  flushAutoSave();
+  const activeTab = files[active];
+
+  // If already editing a saved file, persist it (and any unsaved companion tabs in the same folder).
+  if (activeTab && activeTab.nodeId) {
+    const activeNode = getNodeById(workspace, activeTab.nodeId);
+    if (activeNode) {
+      updateFileContent(workspace, activeNode.id, activeTab.content);
+      for (const tab of files) {
+        if (!tab.nodeId) {
+          const { file } = upsertFile(workspace, activeNode.parentId, tab.name, tab.content, { autoExt: false });
+          tab.nodeId = file.id;
+          tab.name = file.name;
+          tab.path = getNodePath(workspace, file.id);
+        }
+      }
+      renderTabs();
+      renderFileTree();
+      setStatus(`Saved ${getNodePath(workspace, activeNode.id)}.`);
+      return;
+    }
+  }
+
+  // Unsaved single file: prompt for file name + folder.
+  if (files.length === 1) {
+    const suggested = currentExampleName && currentExampleName !== 'Blank'
+      ? `${currentExampleName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.cpp`
+      : (activeTab.name || 'main.cpp');
+    openModal({
+      title: 'Save file',
+      submitLabel: 'Save',
+      build(body) {
+        const nameField = document.createElement('div');
+        nameField.className = 'ws-field';
+        nameField.innerHTML = '<label for="ws-modal-name">File name</label>';
+        const input = document.createElement('input');
+        input.id = 'ws-modal-name';
+        input.type = 'text';
+        input.value = suggested;
+        input.autocomplete = 'off';
+        nameField.appendChild(input);
+        body.appendChild(nameField);
+
+        const folderField = document.createElement('div');
+        folderField.className = 'ws-field';
+        folderField.innerHTML = '<label for="ws-modal-folder">Save in folder</label>';
+        const folderSel = buildFolderSelect(selectedFolderId);
+        folderField.appendChild(folderSel);
+        body.appendChild(folderField);
+        const dot = suggested.lastIndexOf('.');
+        return { input, folderSel, focus: input, selectRange: dot > 0 ? [0, dot] : [0, suggested.length] };
+      },
+      onSubmit({ input, folderSel }) {
+        const targetFolder = folderSel.value || null;
+        const { file, updated } = upsertFile(workspace, targetFolder, input.value, activeTab.content);
+        const path = getNodePath(workspace, file.id);
+        activeTab.nodeId = file.id;
+        activeTab.name = file.name;
+        activeTab.path = path;
+        currentExampleName = null;
+        select.value = '';
+        selectedFolderId = targetFolder;
+        renderTabs();
+        renderFileTree();
+        setStatus(`${updated ? 'Updated' : 'Saved'} ${path}.`);
+      },
+    });
     return;
   }
-  const name = answer.trim();
-  if (!name) {
-    setStatus('Project name cannot be empty.', 'error');
-    return;
-  }
-  if (Object.prototype.hasOwnProperty.call(EXAMPLES, name)) {
-    setStatus(`"${name}" is a built-in example name. Choose another name.`, 'error');
-    return;
-  }
-  try {
-    const { updated } = saveSavedProject(
-      name,
-      files.map(f => ({ name: f.name, content: f.content })),
-      files[active].name,
-    );
-    savedProjects = loadSavedProjects();
-    renderProjectOptions(name);
-    setStatus(`${updated ? 'Updated' : 'Saved'} project "${name}".`);
-  } catch (err) {
-    setStatus('Could not save project: ' + ((err && err.message) || err), 'error');
-  }
+
+  // Unsaved multi-file project: save all tabs into a folder.
+  const suggestedFolder = currentExampleName && currentExampleName !== 'Blank'
+    ? currentExampleName
+    : 'My Project';
+  openModal({
+    title: 'Save files as folder',
+    submitLabel: 'Save',
+    build(body) {
+      const nameField = document.createElement('div');
+      nameField.className = 'ws-field';
+      nameField.innerHTML = '<label for="ws-modal-name">Folder name</label>';
+      const input = document.createElement('input');
+      input.id = 'ws-modal-name';
+      input.type = 'text';
+      input.value = suggestedFolder;
+      input.autocomplete = 'off';
+      nameField.appendChild(input);
+      body.appendChild(nameField);
+
+      const folderField = document.createElement('div');
+      folderField.className = 'ws-field';
+      folderField.innerHTML = '<label for="ws-modal-folder">Parent folder</label>';
+      const folderSel = buildFolderSelect(selectedFolderId);
+      folderField.appendChild(folderSel);
+      body.appendChild(folderField);
+      return { input, folderSel, focus: input };
+    },
+    onSubmit({ input, folderSel }) {
+      const parentFolder = folderSel.value || null;
+      const { folder, files: savedNodes, updated } = saveFilesAsFolder(
+        workspace,
+        parentFolder,
+        input.value,
+        files.map(f => ({ name: f.name, content: f.content })),
+      );
+      const byName = new Map(savedNodes.map(n => [n.name.toLowerCase(), n]));
+      for (const tab of files) {
+        const saved = byName.get(tab.name.toLowerCase());
+        if (saved) {
+          tab.nodeId = saved.id;
+          tab.name = saved.name;
+          tab.path = getNodePath(workspace, saved.id);
+        }
+      }
+      currentExampleName = null;
+      select.value = '';
+      selectedFolderId = folder.id;
+      renderTabs();
+      renderFileTree();
+      setStatus(`${updated ? 'Updated' : 'Saved'} folder "${getNodePath(workspace, folder.id)}".`);
+    },
+  });
 }
 $('save-project').onclick = saveCurrentProject;
 renderTabs();
+renderFileTree();
 
 /* ---------------- resizable panels ---------------- */
 function installSplitter(handle, container, cssVar, axis, minFirst, minSecond, defaultValue, onResize) {
@@ -243,11 +992,66 @@ function installSplitter(handle, container, cssVar, axis, minFirst, minSecond, d
   return { refresh: () => setRatio(currentRatio()) };
 }
 
-const mainSplitter = installSplitter($('main-splitter'), $('app').querySelector('main'),
+function installSidebarSplitter(handle, container, minWidth, maxWidth, defaultWidth, onResize) {
+  const currentWidth = () => parseFloat(container.style.getPropertyValue('--sidebar-width')) || defaultWidth;
+  function setWidth(px) {
+    const maxAllowed = Math.min(maxWidth, Math.max(minWidth, container.clientWidth - 520));
+    const clamped = Math.max(minWidth, Math.min(maxAllowed, Math.round(px)));
+    container.style.setProperty('--sidebar-width', `${clamped}px`);
+    handle.setAttribute('aria-valuenow', String(clamped));
+    if (onResize) onResize();
+  }
+  handle.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const previousCursor = document.body.style.cursor;
+    const previousUserSelect = document.body.style.userSelect;
+    handle.classList.add('dragging');
+    document.body.classList.add('resizing');
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    const move = (e) => setWidth(e.clientX - container.getBoundingClientRect().left);
+    const end = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      handle.classList.remove('dragging');
+      document.body.classList.remove('resizing');
+      document.body.style.cursor = previousCursor;
+      document.body.style.userSelect = previousUserSelect;
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  });
+  handle.addEventListener('keydown', (event) => {
+    const step = event.shiftKey ? 48 : 16;
+    let width = currentWidth();
+    if (event.key === 'Home') width = defaultWidth;
+    else if (event.key === 'ArrowLeft') width -= step;
+    else if (event.key === 'ArrowRight') width += step;
+    else return;
+    event.preventDefault();
+    setWidth(width);
+  });
+  handle.addEventListener('dblclick', (event) => {
+    event.preventDefault();
+    setWidth(defaultWidth);
+  });
+  return { refresh: () => setWidth(currentWidth()) };
+}
+
+const mainSplitter = installSplitter($('main-splitter'), $('workspace-area'),
   '--editor-width', 'x', 260, 260, 0.5, () => view.requestMeasure());
+const sidebarSplitter = installSidebarSplitter($('sidebar-splitter'), $('app').querySelector('main'),
+  160, 460, 230, () => { mainSplitter.refresh(); view.requestMeasure(); });
 const outputSplitter = installSplitter($('output-splitter'), $('output-pane'),
   '--graphics-height', 'y', 140, 120, 0.55);
-window.addEventListener('resize', () => { mainSplitter.refresh(); outputSplitter.refresh(); });
+window.addEventListener('resize', () => {
+  sidebarSplitter.refresh();
+  mainSplitter.refresh();
+  outputSplitter.refresh();
+});
 
 /* ---------------- formatter ---------------- */
 // Real clang-format, compiled to WebAssembly. Loaded on first use so it never
@@ -592,16 +1396,19 @@ function run() {
   running = true;
   $('run').disabled = true;
   $('stop').disabled = false;
-  files[active].content = view.state.doc.toString();
+  flushAutoSave();
   clearAll();
   showPanel('terminal');
   const initial = termInput.value;
   termInput.value = '';
   resizeTermInput();
   setStatus('Starting…', 'busy');
+  const openFiles = files.map(f => ({ name: f.path || f.name, content: f.content }));
+  const openPaths = new Set(openFiles.map(f => f.name));
+  const extraHeaders = getHeaderFilesForCompilation(workspace, openPaths);
   worker.postMessage({
     type: 'run',
-    files: files.map(f => ({ name: f.name, content: f.content })),
+    files: [...openFiles, ...extraHeaders],
     eventSab, stdinSab, initialStdin: initial ? (initial.endsWith('\n') ? initial : initial + '\n') : '',
     quality: $('build-mode').value === 'quality',
     sanitize: $('sanitize').checked,
@@ -621,6 +1428,7 @@ function setEditorFontSize(size) {
 window.addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey)) return;
   if (e.key === 'Enter') { e.preventDefault(); run(); }
+  else if (!e.shiftKey && (e.key === 's' || e.key === 'S')) { e.preventDefault(); saveCurrentProject(); }
   else if (e.shiftKey && (e.key === 'F' || e.key === 'f')) { e.preventDefault(); formatActiveFile(); }
   else if (e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '+') {
     e.preventDefault();

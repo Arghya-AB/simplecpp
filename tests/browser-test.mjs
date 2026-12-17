@@ -434,85 +434,162 @@ const strokePixels = await Promise.all([
 check('all four strokes survive program exit', strokePixels.every(n => n > 0),
   JSON.stringify(strokePixels));
 
-/* 19. Saving user projects locally and loading them after a reload. */
-console.log('\nSaved projects');
-check('save project icon is in the editor header',
+/* 19. Left sidebar: saved files, folders, nested sub-folders, compile & run, and migration. */
+console.log('\nSaved files sidebar, folders and subfolders');
+check('save icon is in the editor header',
   (await page.locator('#editor-pane .pane-head #save-project').count()) === 1 &&
   (await page.locator('.topbar #save-project').count()) === 0);
+check('left sidebar is visible by default', await page.locator('#sidebar-pane').isVisible());
+
+// Create folder "Assignments", subfolder "Lab 1", and header + cpp files inside it.
+await page.click('#sidebar-new-folder');
+await page.fill('#ws-modal-name', 'Assignments');
+await page.click('#ws-modal-submit');
+check('root folder appears in sidebar',
+  (await page.locator('.tree-row[data-path="Assignments"]').count()) === 1);
+
+await page.locator('.tree-row[data-path="Assignments"]').hover();
+await page.locator('.tree-row[data-path="Assignments"] button[aria-label="New subfolder in Assignments"]').click();
+await page.fill('#ws-modal-name', 'Lab 1');
+await page.click('#ws-modal-submit');
+check('nested subfolder appears in sidebar',
+  (await page.locator('.tree-row[data-path="Assignments/Lab 1"]').count()) === 1);
+
+// Create header greet.h inside Assignments/Lab 1
+await page.locator('.tree-row[data-path="Assignments/Lab 1"]').hover();
+await page.locator('.tree-row[data-path="Assignments/Lab 1"] button[aria-label="New file in Lab 1"]').click();
+await page.fill('#ws-modal-name', 'greet.h');
+await page.click('#ws-modal-submit');
+await page.locator('#editor .cm-content').click();
+await page.keyboard.press('ControlOrMeta+A');
+await page.keyboard.insertText('#pragma once\ninline const char* greeting() { return "hello from subfolder"; }\n');
+
+// Create hello.cpp inside Assignments/Lab 1 (auto-appends .cpp when omitted)
+await page.locator('.tree-row[data-path="Assignments/Lab 1"]').hover();
+await page.locator('.tree-row[data-path="Assignments/Lab 1"] button[aria-label="New file in Lab 1"]').click();
+await page.fill('#ws-modal-name', 'hello');
+await page.click('#ws-modal-submit');
+check('file inside subfolder auto-appends .cpp',
+  (await page.locator('.tree-row[data-path="Assignments/Lab 1/hello.cpp"]').count()) === 1);
+await page.locator('#editor .cm-content').click();
+await page.keyboard.press('ControlOrMeta+A');
+await page.keyboard.insertText(
+  '#include <simplecpp>\n#include "greet.h"\n' +
+  'int main(){ cout << greeting() << endl; return 0; }\n');
+await page.click('#save-project');
+await page.waitForFunction(() => /Saved Assignments\/Lab 1\/hello\.cpp/.test(document.getElementById('status').textContent));
+
+// Compile and run the file inside the nested subfolder (resolving sibling header greet.h).
+await page.click('#run');
+await waitFinished();
+check('file inside nested subfolder compiles and runs with sibling header',
+  /hello from subfolder/.test(await stdout()) && !(await errors()).trim(),
+  JSON.stringify((await stdout()).slice(-80)) + ' ' + (await errors()).slice(0, 120));
+
+// Examples dropdown must only list built-in examples, not saved files.
+const dropdownOptions = await page.locator('#example-select option:not([hidden])').allTextContents();
+check('examples dropdown excludes saved files',
+  !dropdownOptions.includes('hello.cpp') && !dropdownOptions.includes('Assignments'),
+  JSON.stringify(dropdownOptions));
+
+// Save a multi-file example into a folder via the Save button.
 await page.selectOption('#example-select', 'Multiple files');
 await page.locator('#editor .cm-content').click();
 await page.keyboard.press('ControlOrMeta+A');
 await page.keyboard.insertText('// saved main marker\n' +
   '#include <simplecpp>\n#include "shapes.h"\n' +
-  'int main(){ initCanvas("Saved", 200, 200); cout << "saved main" << endl; return 0; }\n');
-await page.locator('#file-tabs .tab').filter({ hasText: 'shapes.h' }).click();
-await page.locator('#editor .cm-content').click();
-await page.keyboard.press('ControlOrMeta+A');
-await page.keyboard.insertText('#ifndef SHAPES_H\n#define SHAPES_H\n// saved header marker\n#endif\n');
-let promptMessage = '';
-page.once('dialog', async dialog => {
-  promptMessage = dialog.message();
-  await dialog.accept('My Saved Project');
-});
+  'int main(){ initCanvas("Saved", 200, 200); cout << "saved multi" << endl; return 0; }\n');
 await page.click('#save-project');
-await page.waitForFunction(() => /Saved project "My Saved Project"/.test(document.getElementById('status').textContent));
-check('save project prompts for a name', /Save project as/.test(promptMessage), promptMessage);
-check('saved project is selected in dropdown',
-  (await page.inputValue('#example-select')) === 'My Saved Project',
-  await page.inputValue('#example-select'));
-const storedProjects = await page.evaluate(() =>
-  JSON.parse(localStorage.getItem('simplecpp.projects')));
-check('projects are stored as versioned JSON',
-  storedProjects?.format === 'simplecpp-projects' && storedProjects?.version === 1 &&
-  Array.isArray(storedProjects?.projects) && storedProjects.projects.length === 1,
-  JSON.stringify(storedProjects)?.slice(0, 120));
-const storedProject = storedProjects?.projects?.[0];
-check('stored project contains all files and active file',
-  storedProject?.name === 'My Saved Project' && storedProject?.activeFile === 'shapes.h' &&
-  storedProject.files.some(f => f.name === 'main.cpp' && /saved main marker/.test(f.content)) &&
-  storedProject.files.some(f => f.name === 'shapes.h' && /saved header marker/.test(f.content)) &&
-  storedProject.files.some(f => f.name === 'shapes.cpp'),
-  JSON.stringify(storedProject?.files?.map(f => f.name)));
+await page.fill('#ws-modal-name', 'Saved Shapes');
+await page.selectOption('#ws-modal-folder', '');
+await page.click('#ws-modal-submit');
+await page.waitForFunction(() => /Saved folder "Saved Shapes"/.test(document.getElementById('status').textContent));
+check('saved multi-file folder appears in sidebar',
+  (await page.locator('.tree-row[data-path="Saved Shapes/main.cpp"]').count()) === 1 &&
+  (await page.locator('.tree-row[data-path="Saved Shapes/shapes.h"]').count()) === 1 &&
+  (await page.locator('.tree-row[data-path="Saved Shapes/shapes.cpp"]').count()) === 1);
 
+const storedWs = await page.evaluate(() =>
+  JSON.parse(localStorage.getItem('simplecpp.workspace')));
+check('workspace is stored as versioned JSON',
+  storedWs?.format === 'simplecpp-workspace' && storedWs?.version === 1 &&
+  Array.isArray(storedWs?.nodes) && storedWs.nodes.length >= 6,
+  JSON.stringify(storedWs?.nodes?.map(n => n.name)));
+
+// Filter files in sidebar.
+await page.fill('#sidebar-search', 'hello');
+check('sidebar filter shows matching nested file',
+  (await page.locator('.tree-row[data-path="Assignments/Lab 1/hello.cpp"]').count()) === 1 &&
+  (await page.locator('.tree-row[data-path="Saved Shapes/main.cpp"]').count()) === 0);
+await page.fill('#sidebar-search', '');
+
+// Reload and verify persistence, open folder files, and compile & run.
 await page.reload({ waitUntil: 'load' });
 await page.waitForTimeout(1500);
 await page.waitForSelector('#editor .cm-content', { timeout: 30000 });
-const projectOptions = await page.locator('#example-select option').allTextContents();
-check('saved project appears in dropdown after reload',
-  projectOptions.includes('My Saved Project'), JSON.stringify(projectOptions));
-await page.selectOption('#example-select', 'My Saved Project');
+check('nested subfolder file persists after reload',
+  (await page.locator('.tree-row[data-path="Assignments/Lab 1/hello.cpp"]').count()) === 1);
+await page.locator('.tree-row[data-path="Saved Shapes"]').hover();
+await page.locator('.tree-row[data-path="Saved Shapes"] button[aria-label="Open all files in Saved Shapes"]').click();
 const restoredTabs = await page.locator('#file-tabs .tab').allTextContents();
-check('saved multi-file project restores its tabs',
+check('opening saved folder restores all tabs',
   restoredTabs.some(t => /main\.cpp/.test(t)) &&
   restoredTabs.some(t => /shapes\.h/.test(t)) &&
   restoredTabs.some(t => /shapes\.cpp/.test(t)),
   JSON.stringify(restoredTabs));
-const restoredActive = await page.evaluate(() =>
-  [...document.querySelectorAll('#editor .cm-line')].map(e => e.textContent).join('\n'));
-check('saved project restores the active file content', /saved header marker/.test(restoredActive),
-  JSON.stringify(restoredActive.slice(0, 120)));
-await page.locator('#file-tabs .tab').filter({ hasText: 'main.cpp' }).click();
-const restoredMain = await page.evaluate(() =>
-  [...document.querySelectorAll('#editor .cm-line')].map(e => e.textContent).join('\n'));
-check('saved project restores other files too', /saved main marker/.test(restoredMain),
-  JSON.stringify(restoredMain.slice(0, 120)));
 await page.click('#run');
 await waitFinished();
-check('restored saved project compiles and runs',
-  /saved main/.test(await stdout()) && !(await errors()).trim(),
+check('restored saved folder compiles and runs',
+  /saved multi/.test(await stdout()) && !(await errors()).trim(),
   JSON.stringify((await stdout()).slice(-80)));
 
-await page.locator('#editor .cm-content').click();
-await page.keyboard.press('ControlOrMeta+A');
-await page.keyboard.insertText('#include <simplecpp>\nint main(){ cout << "updated project" << endl; return 0; }\n');
-page.once('dialog', async dialog => { await dialog.accept('My Saved Project'); });
-await page.click('#save-project');
-await page.waitForFunction(() => /Updated project "My Saved Project"/.test(document.getElementById('status').textContent));
-const overwritten = await page.evaluate(() =>
-  JSON.parse(localStorage.getItem('simplecpp.projects')).projects);
-check('saving under an existing name overwrites that project',
-  overwritten.length === 1 && /updated project/.test(overwritten[0].files[0].content),
-  JSON.stringify(overwritten[0].files[0].content.slice(0, 80)));
+// Rename and move a file into Assignments/Lab 1, then toggle sidebar.
+await page.locator('.tree-row[data-path="Assignments/Lab 1/hello.cpp"]').hover();
+await page.locator('.tree-row[data-path="Assignments/Lab 1/hello.cpp"] button[aria-label="Rename hello.cpp"]').click();
+await page.fill('#ws-modal-name', 'welcome_lab.cpp');
+await page.click('#ws-modal-submit');
+check('renamed file updates path in sidebar',
+  (await page.locator('.tree-row[data-path="Assignments/Lab 1/welcome_lab.cpp"]').count()) === 1);
+
+await page.locator('.tree-row[data-path="Assignments/Lab 1/welcome_lab.cpp"]').hover();
+await page.locator('.tree-row[data-path="Assignments/Lab 1/welcome_lab.cpp"] button[aria-label="Move welcome_lab.cpp"]').click();
+await page.selectOption('#ws-modal-folder', '');
+await page.click('#ws-modal-submit');
+check('moved file appears at root',
+  (await page.locator('.tree-row[data-path="welcome_lab.cpp"]').count()) === 1);
+
+await page.click('#toggle-sidebar');
+check('sidebar can be collapsed', !(await page.locator('#sidebar-pane').isVisible()));
+await page.click('#toggle-sidebar');
+check('sidebar can be expanded again', await page.locator('#sidebar-pane').isVisible());
+
+// Legacy simplecpp.projects migration on first load.
+console.log('\nLegacy projects migration');
+await page.evaluate(() => {
+  localStorage.removeItem('simplecpp.workspace');
+  localStorage.setItem('simplecpp.projects', JSON.stringify({
+    format: 'simplecpp-projects',
+    version: 1,
+    projects: [
+      {
+        name: 'Legacy One',
+        activeFile: 'main.cpp',
+        files: [{ name: 'main.cpp', content: '#include <simplecpp>\nint main(){ cout << "migrated ok" << endl; return 0; }\n' }],
+      },
+    ],
+  }));
+});
+await page.reload({ waitUntil: 'load' });
+await page.waitForTimeout(1500);
+await page.waitForSelector('#editor .cm-content', { timeout: 30000 });
+check('legacy saved project migrates into left sidebar',
+  (await page.locator('.tree-row[data-path="Legacy One.cpp"]').count()) === 1);
+await page.locator('.tree-row[data-path="Legacy One.cpp"]').click();
+await page.click('#run');
+await waitFinished();
+check('migrated file compiles and runs',
+  /migrated ok/.test(await stdout()) && !(await errors()).trim(),
+  JSON.stringify((await stdout()).slice(-80)));
 
 check('no uncaught browser errors', consoleErrors.length === 0, JSON.stringify(consoleErrors.slice(0, 3)));
 

@@ -28,29 +28,39 @@ example; pick any example and press **Run** (or `Ctrl`/`Cmd` + `Enter`). The **B
 **Fast** (quick compiles); **Quality** trades compile time for a faster-running
 program.
 
-### Saving your own projects
+### Saving files, folders, and sub-folders
 
-The save icon in the editor header prompts for a name and stores the current
-project in the browser's `localStorage`, so it remains available after reloads.
-Saved projects appear in the **Project** dropdown under **Saved projects**;
-selecting one restores all of its files and the previously active file. Saving
-again under the same name replaces the saved project. Built-in example names
-are reserved.
+The **Saved Files** panel on the left stores your `.cpp`/`.h` files and nested
+folders/sub-folders in the browser's `localStorage` so they remain available
+after reloads. The **Examples** dropdown in the top bar stays reserved for
+built-in starter examples.
 
-The stored value is a versioned JSON document under the
-`simplecpp.projects` key:
+- Click the **New file** or **New folder** buttons in the sidebar header (or on
+  any folder row) to create `.cpp` files, headers, and arbitrarily nested
+  sub-folders.
+- Click the save icon in the editor header (or press `Ctrl`/`Cmd` + `S`) to save
+  an unsaved file or multi-file set into any folder; edits to saved files are
+  also auto-saved.
+- Click any `.cpp` file in the sidebar to open, compile, and run it. Headers in
+  the same folder or workspace remain available to `#include "..."`. To compile
+  multiple `.cpp` files together, click **Open all files** on a folder or **+**
+  (`Ctrl`/`Cmd` + click) on additional files.
+- Drag and drop (or use the row actions) to move, rename, or delete items, and
+  use the filter box to search large collections.
+
+The workspace is stored as a versioned JSON document under the
+`simplecpp.workspace` key (existing projects from `simplecpp.projects` are
+migrated automatically on first load):
 
 ```json
 {
-  "format": "simplecpp-projects",
+  "format": "simplecpp-workspace",
   "version": 1,
-  "projects": [
-    {
-      "name": "My project",
-      "activeFile": "main.cpp",
-      "files": [{ "name": "main.cpp", "content": "..." }]
-    }
-  ]
+  "nodes": [
+    { "id": "f_1", "type": "folder", "name": "Assignments", "parentId": null },
+    { "id": "n_1", "type": "file", "name": "hello.cpp", "parentId": "f_1", "content": "..." }
+  ],
+  "expanded": ["f_1"]
 }
 ```
 
@@ -186,7 +196,8 @@ Undefined behaviour: null pointer dereference of type 'int' at /project/main.cpp
 | `src/main.js` | Editor, tabs, console panels, canvas rendering, input events |
 | `src/shared.js` | SharedArrayBuffer ring layouts for events and stdin |
 | `src/examples.js` | Starter programs |
-| `src/projects.js` | Browser-local saved project storage and format |
+| `src/projects.js` | Legacy saved project reader (for automatic migration) |
+| `src/workspace.js` | Hierarchical saved files & folders storage in `localStorage` |
 | `public/toolchain/` | WebAssembly toolchain and precompiled headers |
 | `public/coi-serviceworker.js` | Adds COOP/COEP headers on static hosts such as GitHub Pages |
 | `.github/workflows/deploy.yml` | Builds and publishes `dist/` to GitHub Pages |
