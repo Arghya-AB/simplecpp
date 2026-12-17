@@ -25,6 +25,14 @@ async function waitFor(pattern, timeout = 90000) {
     pattern.source || pattern, { timeout });
 }
 const waitFinished = () => waitFor(/Finished in|failed|error/i);
+async function selectExample(name) {
+  await page.selectOption('#example-select', name);
+  const modal = page.locator('#workspace-modal[open]');
+  if (await modal.count()) {
+    const title = await page.locator('#ws-modal-title').textContent();
+    if (/Unsaved changes/.test(title || '')) await page.click('#ws-modal-submit');
+  }
+}
 
 await page.goto(base, { waitUntil: 'load' });
 // The service worker may reload the page once on first visit to take control.
@@ -163,7 +171,7 @@ check('key was not typed into stdin', (await page.inputValue('#term-input')) ===
 
 /* 5. Interactive stdin: send input while the program is already running. */
 console.log('\nInteractive stdin');
-await page.selectOption('#example-select', 'Welcome');
+await selectExample('Welcome');
 await page.click('#run');
 await page.waitForFunction(() => /Type your name/.test(document.getElementById('term-log').textContent), null, { timeout: 90000 });
 await page.fill('#term-input', 'Bob');
@@ -250,7 +258,7 @@ check('sanitizer catches null deref',
 
 console.log('\nSanitized real program');
 await page.click('#console-tabs button[data-panel="terminal"]');
-await page.selectOption('#example-select', 'Welcome');
+await selectExample('Welcome');
 await page.fill('#term-input', 'Sanitize');
 await page.click('#run');
 await waitFinished();
@@ -277,7 +285,7 @@ console.log('\nDownload');
 check('download sits beside + in the editor header',
   (await page.locator('#editor-pane .pane-head #download').count()) === 1 &&
   (await page.locator('.topbar #download').count()) === 0);
-await page.selectOption('#example-select', 'Multiple files');
+await selectExample('Multiple files');
 await page.locator('#file-tabs .tab').filter({ hasText: 'shapes.h' }).click();
 await page.locator('#editor .cm-content').click();
 await page.keyboard.press('ControlOrMeta+A');
@@ -295,7 +303,7 @@ check('download reports status', /Downloaded shapes\.h/.test(await status()), aw
 
 /* 13. Compiler diagnostics appear in the errors panel. */
 console.log('\nCompile diagnostics');
-await page.selectOption('#example-select', 'Welcome');
+await selectExample('Welcome');
 await page.locator('#editor .cm-content').click();
 await page.keyboard.press('ControlOrMeta+A');
 await page.keyboard.insertText('#include <simplecpp>\nint main(){ this is not c++; }');
@@ -439,6 +447,7 @@ check('all four strokes survive program exit', strokePixels.every(n => n > 0),
 
 /* 19. Left sidebar: saved files, folders, nested sub-folders, compile & run, and migration. */
 console.log('\nSaved files sidebar, folders and subfolders');
+await selectExample('Blank');
 check('save icon is in the editor header',
   (await page.locator('#editor-pane .pane-head #save-project').count()) === 1 &&
   (await page.locator('.topbar #save-project').count()) === 0);
@@ -751,6 +760,46 @@ check('Save As shows inline error on duplicate filename',
   await page.locator('#ws-modal-error').isVisible() &&
   /already exists/.test(await page.locator('#ws-modal-error').textContent()));
 await page.click('#ws-modal-cancel');
+
+/* 22. Warn before discarding unsaved edits to Examples. */
+console.log('\nUnsaved edits warning');
+await page.selectOption('#example-select', 'Welcome');
+check('clean example has no unsaved indicator',
+  (await page.locator('#file-tabs .tab.dirty').count()) === 0 &&
+  !(await page.locator('#save-project').evaluate(el => el.classList.contains('has-unsaved'))));
+await page.locator('#editor .cm-content').click();
+await page.keyboard.press('End');
+await page.keyboard.insertText('\n// unsaved edit marker');
+check('editing example shows dirty dot and highlights Save',
+  (await page.locator('#file-tabs .tab.dirty').count()) === 1 &&
+  await page.locator('#save-project').evaluate(el => el.classList.contains('has-unsaved')) &&
+  /\(unsaved\)/.test(await page.locator('#editor-foot').textContent()));
+
+// Switching example while dirty prompts and lets user keep editing.
+await page.selectOption('#example-select', 'Blank');
+await page.waitForSelector('#workspace-modal[open]');
+check('switching example prompts before discarding',
+  /Unsaved changes/.test(await page.locator('#ws-modal-title').textContent()));
+await page.click('#ws-modal-cancel');
+check('keeping edits restores example dropdown and content',
+  (await page.inputValue('#example-select')) === 'Welcome' &&
+  /unsaved edit marker/.test(await page.evaluate(() =>
+    [...document.querySelectorAll('#editor .cm-line')].map(e => e.textContent).join('\n'))));
+
+// Clicking a saved file while dirty prompts; Cancel preserves edits, Discard switches away.
+await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
+await page.waitForSelector('#workspace-modal[open]');
+await page.click('#ws-modal-cancel');
+check('cancelling sidebar switch preserves unsaved edits',
+  (await page.inputValue('#example-select')) === 'Welcome');
+
+await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
+await page.waitForSelector('#workspace-modal[open]');
+await page.click('#ws-modal-submit');
+await waitFor(/Opened Mixed\/good\.cpp/);
+check('discarding switches to saved file and clears unsaved indicator',
+  (await page.locator('#file-tabs .tab.dirty').count()) === 0 &&
+  !(await page.locator('#save-project').evaluate(el => el.classList.contains('has-unsaved'))));
 
 // Legacy simplecpp.projects migration on first load.
 console.log('\nLegacy projects migration');

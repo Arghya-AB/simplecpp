@@ -53,6 +53,7 @@ const view = new EditorView({
       if (u.docChanged && !syncingEditor) {
         files[active].content = u.state.doc.toString();
         if (files[active].nodeId) scheduleAutoSave();
+        else updateDirtyIndicators();
       }
     }),
     EditorView.theme({ '&': { fontSize: 'var(--editor-font-size, 13px)' }, '.cm-content': { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' } }),
@@ -80,12 +81,54 @@ function flushAutoSave() {
     if (f.nodeId) updateFileContent(workspace, f.nodeId, f.content);
   }
 }
-window.addEventListener('beforeunload', flushAutoSave);
+window.addEventListener('beforeunload', (e) => {
+  flushAutoSave();
+  if (hasUnsavedChanges()) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
 
-function updateEditorFooter() {
+function isTabDirty(tab) {
+  if (!tab || tab.nodeId) return false;
+  if (currentExampleName && Object.prototype.hasOwnProperty.call(EXAMPLES, currentExampleName)) {
+    const orig = EXAMPLES[currentExampleName].find(f => f.name === tab.name);
+    if (!orig) return true;
+    return tab.content !== orig.content;
+  }
+  return tab.content.length > 0;
+}
+
+function hasUnsavedChanges() {
+  if (files[active]) files[active].content = view.state.doc.toString();
+  if (files.some(isTabDirty)) return true;
+  if (currentExampleName && Object.prototype.hasOwnProperty.call(EXAMPLES, currentExampleName)) {
+    const orig = EXAMPLES[currentExampleName];
+    if (files.length !== orig.length) return true;
+    if (orig.some(o => !files.some(f => f.name === o.name))) return true;
+  }
+  return false;
+}
+
+function updateDirtyIndicators() {
+  const dirtyAny = hasUnsavedChanges();
+  const tabEls = $('file-tabs')?.children;
+  if (tabEls) {
+    for (let i = 0; i < files.length && i < tabEls.length; i++) {
+      tabEls[i].classList.toggle('dirty', isTabDirty(files[i]));
+    }
+  }
+  const saveBtn = $('save-project');
+  if (saveBtn) saveBtn.classList.toggle('has-unsaved', dirtyAny);
+  updateEditorFooter(dirtyAny);
+}
+
+function updateEditorFooter(dirty = hasUnsavedChanges()) {
   const cur = files[active];
-  const label = cur && cur.path ? `${cur.path} · ` : '';
-  $('editor-foot').textContent = `${label}C++17/C++20 · compiled entirely in your browser`;
+  let prefix = '';
+  if (cur && cur.path) prefix = `${cur.path} · `;
+  else if (dirty) prefix = `${currentExampleName || 'Unsaved'} (unsaved) · `;
+  $('editor-foot').textContent = `${prefix}C++17/C++20 · compiled entirely in your browser`;
 }
 
 function renderTabs() {
@@ -96,7 +139,7 @@ function renderTabs() {
 
   files.forEach((f, i) => {
     const tab = document.createElement('div');
-    tab.className = 'tab' + (i === active ? ' active' : '');
+    tab.className = 'tab' + (i === active ? ' active' : '') + (isTabDirty(f) ? ' dirty' : '');
     if (f.path) tab.title = f.path;
     const name = document.createElement('span');
     name.textContent = (nameCounts.get(f.name) > 1 && f.path) ? f.path : f.name;
@@ -110,7 +153,7 @@ function renderTabs() {
     tab.appendChild(close);
     box.appendChild(tab);
   });
-  updateEditorFooter();
+  updateDirtyIndicators();
 }
 
 function syncEditorFromActive() {
@@ -273,7 +316,7 @@ function buildFolderSelect(defaultFolderId = null, excludeIds = new Set()) {
   return sel;
 }
 
-function openModal({ title, submitLabel = 'OK', danger = false, build, onSubmit, onCancel = null }) {
+function openModal({ title, submitLabel = 'OK', cancelLabel = 'Cancel', danger = false, build, onSubmit, onCancel = null }) {
   hideTooltip();
   closeAllMenus();
   modalTitle.textContent = title;
@@ -281,6 +324,7 @@ function openModal({ title, submitLabel = 'OK', danger = false, build, onSubmit,
   modalError.hidden = true;
   modalError.textContent = '';
   modalSubmit.textContent = submitLabel;
+  modalCancel.textContent = cancelLabel;
   modalSubmit.className = danger ? 'danger-btn' : 'primary';
   modalSubmitted = false;
   modalOnCancel = onCancel;
@@ -334,8 +378,38 @@ function loadExample(name) {
   return true;
 }
 
+function confirmDiscardUnsaved() {
+  if (!hasUnsavedChanges()) return Promise.resolve(true);
+  const label = currentExampleName ? `"${currentExampleName}"` : 'this file';
+  return new Promise((resolve) => {
+    openModal({
+      title: 'Unsaved changes',
+      submitLabel: 'Discard',
+      cancelLabel: 'Keep editing',
+      danger: true,
+      build(body) {
+        const p = document.createElement('p');
+        p.className = 'ws-modal-msg';
+        p.textContent = `You have unsaved edits to ${label}. Discard them and continue?`;
+        body.appendChild(p);
+        return {};
+      },
+      onSubmit() { resolve(true); },
+      onCancel() { resolve(false); },
+    });
+  });
+}
+
 renderExampleOptions('Blank');
-select.onchange = () => { if (select.value) loadExample(select.value); };
+select.onchange = async () => {
+  const next = select.value;
+  if (!next) return;
+  if (!(await confirmDiscardUnsaved())) {
+    select.value = currentExampleName || '';
+    return;
+  }
+  loadExample(next);
+};
 
 /* ---------------- saved files sidebar ---------------- */
 const ICON_FOLDER = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4.5l1.5 1.8h7v7.7h-13z" fill="currentColor" opacity="0.2" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
@@ -363,7 +437,7 @@ function syncOpenTabsFromWorkspace({ syncContent = false } = {}) {
   else renderTabs();
 }
 
-function openWorkspaceFile(nodeId, { append = false } = {}) {
+async function openWorkspaceFile(nodeId, { append = false, skipConfirm = false } = {}) {
   const node = getNodeById(workspace, nodeId);
   if (!node || node.type !== 'file') return;
   flushAutoSave();
@@ -376,6 +450,8 @@ function openWorkspaceFile(nodeId, { append = false } = {}) {
     view.focus();
     return;
   }
+
+  if (!append && !skipConfirm && !(await confirmDiscardUnsaved())) return;
 
   const entry = {
     name: node.name,
@@ -401,7 +477,7 @@ function openWorkspaceFile(nodeId, { append = false } = {}) {
   view.focus();
 }
 
-function openFolderFiles(folderId) {
+async function openFolderFiles(folderId) {
   const folder = getNodeById(workspace, folderId);
   if (!folder || folder.type !== 'folder') return;
   const directFiles = getChildren(workspace, folderId).filter(n => n.type === 'file');
@@ -409,6 +485,7 @@ function openFolderFiles(folderId) {
     setStatus(`Folder "${folder.name}" has no files to open.`, 'error');
     return;
   }
+  if (!(await confirmDiscardUnsaved())) return;
   flushAutoSave();
   files = directFiles.map(n => ({
     name: n.name,
@@ -429,7 +506,8 @@ function openFolderFiles(folderId) {
   view.focus();
 }
 
-function promptNewFile(parentId = selectedFolderId) {
+async function promptNewFile(parentId = selectedFolderId) {
+  if (!(await confirmDiscardUnsaved())) return;
   openModal({
     title: 'New file',
     submitLabel: 'Create',
@@ -458,7 +536,7 @@ function promptNewFile(parentId = selectedFolderId) {
       const rawName = input.value.trim();
       const initialContent = isHeaderFile(rawName) ? '' : DEFAULT_CPP_TEMPLATE;
       const node = createFile(workspace, targetFolder, rawName, initialContent);
-      openWorkspaceFile(node.id, { append: false });
+      openWorkspaceFile(node.id, { append: false, skipConfirm: true });
       setStatus(`Created ${getNodePath(workspace, node.id)}.`);
     },
   });
@@ -1216,7 +1294,7 @@ async function runImport({ files: incomingFiles, folders: incomingFolders, skipp
   syncOpenTabsFromWorkspace({ syncContent: true });
   renderFileTree();
   if (res.importedNodes.length === 1 && !incomingFolders.length) {
-    openWorkspaceFile(res.importedNodes[0].id, { append: false });
+    await openWorkspaceFile(res.importedNodes[0].id, { append: false });
   }
   const total = res.created + res.overwritten;
   const parts = [];
@@ -1451,11 +1529,11 @@ function saveCurrentProject() {
     },
   });
 }
-function handleDuplicateFile(nodeId) {
+async function handleDuplicateFile(nodeId) {
   flushAutoSave();
   try {
     const copy = duplicateFile(workspace, nodeId);
-    openWorkspaceFile(copy.id, { append: false });
+    await openWorkspaceFile(copy.id, { append: false });
     setStatus(`Duplicated to ${getNodePath(workspace, copy.id)}.`);
   } catch (err) {
     setStatus('Could not duplicate file: ' + ((err && err.message) || err), 'error');

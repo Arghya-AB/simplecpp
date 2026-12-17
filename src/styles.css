@@ -263,11 +263,15 @@ body.resizing { user-select: none; }
 .tabs button.active { background: var(--bg3); color: var(--fg); }
 .tabs button:hover { color: var(--fg); }
 .tab {
-  display: flex; align-items: center; gap: 4px; padding: 3px 4px 3px 10px;
+  display: flex; align-items: center; gap: 5px; padding: 3px 4px 3px 10px;
   border-radius: 5px 5px 0 0; color: var(--muted); cursor: pointer; white-space: nowrap;
+}
+.tab.dirty::before {
+  content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--yellow); flex: 0 0 6px;
 }
 .tab.active { background: var(--bg3); color: var(--fg); }
 .tab:hover { color: var(--fg); }
+#save-project.has-unsaved { border-color: var(--yellow); color: var(--yellow); }
 .tab-close { padding: 0 4px; font-size: 14px; line-height: 1; background: transparent; border: none; color: var(--muted); }
 .tab-close:hover { color: var(--red); border: none; }
 #editor { flex: 1; min-height: 0; overflow: hidden; }
