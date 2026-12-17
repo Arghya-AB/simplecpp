@@ -63,11 +63,13 @@ body {
   flex: 0 0 auto;
 }
 .statusbar {
-  flex-direction: column; align-items: stretch; gap: 3px;
-  padding: 6px 14px; border-bottom: none; border-top: 1px solid var(--border); color: var(--muted);
+  gap: 16px; border-bottom: none; border-top: 1px solid var(--border); color: var(--muted);
 }
-.statusbar-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.statusbar-note { font-size: 11px; color: var(--muted); line-height: 1.3; }
+.statusbar #status, .statusbar #env-info { flex: 0 0 auto; white-space: nowrap; margin-left: 0; }
+.statusbar-note {
+  flex: 1 1 auto; min-width: 0; text-align: center; font-size: 11px; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .brand-group { display: flex; align-items: center; gap: 10px; }
 .sidebar-toggle { padding: 4px 7px; color: var(--muted); }
 .sidebar-toggle:hover, .sidebar-toggle[aria-expanded="true"] { color: var(--fg); }

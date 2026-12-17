@@ -228,13 +228,11 @@
       </dialog>
 
       <footer class="statusbar">
-        <div class="statusbar-row">
-          <span id="status">Ready.</span>
-          <span id="env-info" class="muted"></span>
-        </div>
-        <div class="statusbar-note">
-          Note: Saved files are stored in your browser's memory (local storage). Clearing browser data will lose all saved files—please take backups (download/export) regularly.
-        </div>
+        <span id="status">Ready.</span>
+        <span class="statusbar-note" title="Saved files are stored in your browser's memory (local storage). Clearing browser data will lose all saved files—please take backups (download/export) regularly.">
+          Saved files live in browser memory — clearing browser data deletes them; please back up (download/export) regularly.
+        </span>
+        <span id="env-info" class="muted"></span>
       </footer>
       <div id="tree-context-menu" class="popup-menu tree-ctx-menu" role="menu" hidden></div>
       <div id="app-tooltip" class="app-tooltip" role="tooltip" hidden></div>
