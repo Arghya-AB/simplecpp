@@ -434,6 +434,85 @@ const strokePixels = await Promise.all([
 check('all four strokes survive program exit', strokePixels.every(n => n > 0),
   JSON.stringify(strokePixels));
 
+/* 19. Saving user projects locally and loading them after a reload. */
+console.log('\nSaved projects');
+check('save project button is in the topbar',
+  (await page.locator('.topbar #save-project').count()) === 1);
+await page.selectOption('#example-select', 'Multiple files');
+await page.locator('#editor .cm-content').click();
+await page.keyboard.press('ControlOrMeta+A');
+await page.keyboard.insertText('// saved main marker\n' +
+  '#include <simplecpp>\n#include "shapes.h"\n' +
+  'int main(){ initCanvas("Saved", 200, 200); cout << "saved main" << endl; return 0; }\n');
+await page.locator('#file-tabs .tab').filter({ hasText: 'shapes.h' }).click();
+await page.locator('#editor .cm-content').click();
+await page.keyboard.press('ControlOrMeta+A');
+await page.keyboard.insertText('#ifndef SHAPES_H\n#define SHAPES_H\n// saved header marker\n#endif\n');
+let promptMessage = '';
+page.once('dialog', async dialog => {
+  promptMessage = dialog.message();
+  await dialog.accept('My Saved Project');
+});
+await page.click('#save-project');
+await page.waitForFunction(() => /Saved project "My Saved Project"/.test(document.getElementById('status').textContent));
+check('save project prompts for a name', /Save project as/.test(promptMessage), promptMessage);
+check('saved project is selected in dropdown',
+  (await page.inputValue('#example-select')) === 'My Saved Project',
+  await page.inputValue('#example-select'));
+const storedProjects = await page.evaluate(() =>
+  JSON.parse(localStorage.getItem('simplecpp.projects')));
+check('projects are stored as versioned JSON',
+  storedProjects?.format === 'simplecpp-projects' && storedProjects?.version === 1 &&
+  Array.isArray(storedProjects?.projects) && storedProjects.projects.length === 1,
+  JSON.stringify(storedProjects)?.slice(0, 120));
+const storedProject = storedProjects?.projects?.[0];
+check('stored project contains all files and active file',
+  storedProject?.name === 'My Saved Project' && storedProject?.activeFile === 'shapes.h' &&
+  storedProject.files.some(f => f.name === 'main.cpp' && /saved main marker/.test(f.content)) &&
+  storedProject.files.some(f => f.name === 'shapes.h' && /saved header marker/.test(f.content)) &&
+  storedProject.files.some(f => f.name === 'shapes.cpp'),
+  JSON.stringify(storedProject?.files?.map(f => f.name)));
+
+await page.reload({ waitUntil: 'load' });
+await page.waitForTimeout(1500);
+await page.waitForSelector('#editor .cm-content', { timeout: 30000 });
+const projectOptions = await page.locator('#example-select option').allTextContents();
+check('saved project appears in dropdown after reload',
+  projectOptions.includes('My Saved Project'), JSON.stringify(projectOptions));
+await page.selectOption('#example-select', 'My Saved Project');
+const restoredTabs = await page.locator('#file-tabs .tab').allTextContents();
+check('saved multi-file project restores its tabs',
+  restoredTabs.some(t => /main\.cpp/.test(t)) &&
+  restoredTabs.some(t => /shapes\.h/.test(t)) &&
+  restoredTabs.some(t => /shapes\.cpp/.test(t)),
+  JSON.stringify(restoredTabs));
+const restoredActive = await page.evaluate(() =>
+  [...document.querySelectorAll('#editor .cm-line')].map(e => e.textContent).join('\n'));
+check('saved project restores the active file content', /saved header marker/.test(restoredActive),
+  JSON.stringify(restoredActive.slice(0, 120)));
+await page.locator('#file-tabs .tab').filter({ hasText: 'main.cpp' }).click();
+const restoredMain = await page.evaluate(() =>
+  [...document.querySelectorAll('#editor .cm-line')].map(e => e.textContent).join('\n'));
+check('saved project restores other files too', /saved main marker/.test(restoredMain),
+  JSON.stringify(restoredMain.slice(0, 120)));
+await page.click('#run');
+await waitFinished();
+check('restored saved project compiles and runs',
+  /saved main/.test(await stdout()) && !(await errors()).trim(),
+  JSON.stringify((await stdout()).slice(-80)));
+
+await page.locator('#editor .cm-content').click();
+await page.keyboard.press('ControlOrMeta+A');
+await page.keyboard.insertText('#include <simplecpp>\nint main(){ cout << "updated project" << endl; return 0; }\n');
+page.once('dialog', async dialog => { await dialog.accept('My Saved Project'); });
+await page.click('#save-project');
+await page.waitForFunction(() => /Updated project "My Saved Project"/.test(document.getElementById('status').textContent));
+const overwritten = await page.evaluate(() =>
+  JSON.parse(localStorage.getItem('simplecpp.projects')).projects);
+check('saving under an existing name overwrites that project',
+  overwritten.length === 1 && /updated project/.test(overwritten[0].files[0].content),
+  JSON.stringify(overwritten[0].files[0].content.slice(0, 80)));
+
 check('no uncaught browser errors', consoleErrors.length === 0, JSON.stringify(consoleErrors.slice(0, 3)));
 
 console.log('\n' + (failures.length ? 'BROWSER TEST FAIL: ' + failures.join(', ') : 'BROWSER TEST PASS'));

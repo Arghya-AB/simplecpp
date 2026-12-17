@@ -6,6 +6,7 @@ import { cpp } from '@codemirror/lang-cpp';
 import { oneDark } from '@codemirror/theme-one-dark';
 import './styles.css';
 import { defaultFiles, EXAMPLES } from './examples.js';
+import { loadSavedProjects, saveSavedProject } from './projects.js';
 import { makeEventBuffer, makeStdinBuffer, pushEvent, pushStdin, resetEvents, resetStdin, EventType } from './shared.js';
 
 const $ = (id) => document.getElementById(id);
@@ -90,18 +91,87 @@ $('new-file').onclick = () => {
 };
 
 const select = $('example-select');
-for (const name of Object.keys(EXAMPLES)) {
-  const opt = document.createElement('option');
-  opt.value = opt.textContent = name;
-  select.appendChild(opt);
+let savedProjects = loadSavedProjects();
+
+function renderProjectOptions(selected) {
+  select.innerHTML = '';
+  const exampleGroup = document.createElement('optgroup');
+  exampleGroup.label = 'Examples';
+  for (const name of Object.keys(EXAMPLES)) {
+    const opt = document.createElement('option');
+    opt.value = opt.textContent = name;
+    exampleGroup.appendChild(opt);
+  }
+  select.appendChild(exampleGroup);
+
+  if (savedProjects.length) {
+    const savedGroup = document.createElement('optgroup');
+    savedGroup.label = 'Saved projects';
+    for (const project of savedProjects) {
+      const opt = document.createElement('option');
+      opt.value = opt.textContent = project.name;
+      savedGroup.appendChild(opt);
+    }
+    select.appendChild(savedGroup);
+  }
+
+  if (selected && [...select.options].some(o => o.value === selected)) select.value = selected;
+  else select.selectedIndex = 0;
 }
-select.onchange = () => {
-  files = EXAMPLES[select.value].map(f => ({ ...f }));
-  active = 0;
-  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: files[0].content } });
+
+function loadProject(name) {
+  let projectFiles;
+  let activeFile;
+  if (Object.prototype.hasOwnProperty.call(EXAMPLES, name)) {
+    projectFiles = EXAMPLES[name];
+  } else {
+    const saved = savedProjects.find(p => p.name === name);
+    if (!saved) return false;
+    projectFiles = saved.files;
+    activeFile = saved.activeFile;
+  }
+  files = projectFiles.map(f => ({ ...f }));
+  const activeIndex = activeFile ? files.findIndex(f => f.name === activeFile) : 0;
+  active = activeIndex >= 0 ? activeIndex : 0;
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: files[active].content } });
   renderTabs();
   clearAll();
-};
+  return true;
+}
+
+renderProjectOptions('Blank');
+select.onchange = () => { loadProject(select.value); };
+
+function saveCurrentProject() {
+  files[active].content = view.state.doc.toString();
+  const answer = prompt('Save project as:', 'My project');
+  if (answer === null) {
+    setStatus('Save cancelled.');
+    return;
+  }
+  const name = answer.trim();
+  if (!name) {
+    setStatus('Project name cannot be empty.', 'error');
+    return;
+  }
+  if (Object.prototype.hasOwnProperty.call(EXAMPLES, name)) {
+    setStatus(`"${name}" is a built-in example name. Choose another name.`, 'error');
+    return;
+  }
+  try {
+    const { updated } = saveSavedProject(
+      name,
+      files.map(f => ({ name: f.name, content: f.content })),
+      files[active].name,
+    );
+    savedProjects = loadSavedProjects();
+    renderProjectOptions(name);
+    setStatus(`${updated ? 'Updated' : 'Saved'} project "${name}".`);
+  } catch (err) {
+    setStatus('Could not save project: ' + ((err && err.message) || err), 'error');
+  }
+}
+$('save-project').onclick = saveCurrentProject;
 renderTabs();
 
 /* ---------------- resizable panels ---------------- */

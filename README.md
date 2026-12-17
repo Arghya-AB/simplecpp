@@ -28,6 +28,31 @@ example; pick any example and press **Run** (or `Ctrl`/`Cmd` + `Enter`). The **B
 **Fast** (quick compiles); **Quality** trades compile time for a faster-running
 program.
 
+### Saving your own projects
+
+**Save project** prompts for a name and stores the current project in the
+browser's `localStorage`, so it remains available after reloads. Saved projects
+appear in the **Project** dropdown under **Saved projects**; selecting one
+restores all of its files and the previously active file. Saving again under
+the same name replaces the saved project. Built-in example names are reserved.
+
+The stored value is a versioned JSON document under the
+`simplecpp.projects` key:
+
+```json
+{
+  "format": "simplecpp-projects",
+  "version": 1,
+  "projects": [
+    {
+      "name": "My project",
+      "activeFile": "main.cpp",
+      "files": [{ "name": "main.cpp", "content": "..." }]
+    }
+  ]
+}
+```
+
 For the production build:
 
 ```bash
@@ -160,6 +185,7 @@ Undefined behaviour: null pointer dereference of type 'int' at /project/main.cpp
 | `src/main.js` | Editor, tabs, console panels, canvas rendering, input events |
 | `src/shared.js` | SharedArrayBuffer ring layouts for events and stdin |
 | `src/examples.js` | Starter programs |
+| `src/projects.js` | Browser-local saved project storage and format |
 | `public/toolchain/` | WebAssembly toolchain and precompiled headers |
 | `public/coi-serviceworker.js` | Adds COOP/COEP headers on static hosts such as GitHub Pages |
 | `.github/workflows/deploy.yml` | Builds and publishes `dist/` to GitHub Pages |
