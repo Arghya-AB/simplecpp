@@ -22,8 +22,8 @@ let workspace = loadWorkspace();
 let selectedFolderId = null;
 let filterQuery = '';
 let draggedNodeId = null;
-let autoSaveTimer = null;
 let syncingEditor = false;
+let allowUnload = false;
 
 let files = defaultFiles().map(f => ({ ...f, nodeId: null, path: null }));
 let active = 0;
@@ -52,8 +52,7 @@ const view = new EditorView({
     EditorView.updateListener.of(u => {
       if (u.docChanged && !syncingEditor) {
         files[active].content = u.state.doc.toString();
-        if (files[active].nodeId) scheduleAutoSave();
-        else updateDirtyIndicators();
+        updateDirtyIndicators();
       }
     }),
     EditorView.theme({ '&': { fontSize: 'var(--editor-font-size, 13px)' }, '.cm-content': { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' } }),
@@ -63,34 +62,23 @@ const view = new EditorView({
 
 const DEFAULT_CPP_TEMPLATE = `#include <simplecpp>\n\nint main() {\n    \n    return 0;\n}\n`;
 
-function scheduleAutoSave() {
-  if (autoSaveTimer) clearTimeout(autoSaveTimer);
-  autoSaveTimer = setTimeout(() => {
-    autoSaveTimer = null;
-    flushAutoSave();
-  }, 250);
+function syncActiveBuffer() {
+  if (files[active]) files[active].content = view.state.doc.toString();
 }
 
-function flushAutoSave() {
-  if (autoSaveTimer) {
-    clearTimeout(autoSaveTimer);
-    autoSaveTimer = null;
-  }
-  if (files[active]) files[active].content = view.state.doc.toString();
-  for (const f of files) {
-    if (f.nodeId) updateFileContent(workspace, f.nodeId, f.content);
-  }
-}
 window.addEventListener('beforeunload', (e) => {
-  flushAutoSave();
-  if (hasUnsavedChanges()) {
+  if (!allowUnload && hasUnsavedChanges()) {
     e.preventDefault();
     e.returnValue = '';
   }
 });
 
 function isTabDirty(tab) {
-  if (!tab || tab.nodeId) return false;
+  if (!tab) return false;
+  if (tab.nodeId) {
+    const node = getNodeById(workspace, tab.nodeId);
+    return !node || tab.content !== node.content;
+  }
   if (currentExampleName && Object.prototype.hasOwnProperty.call(EXAMPLES, currentExampleName)) {
     const orig = EXAMPLES[currentExampleName].find(f => f.name === tab.name);
     if (!orig) return true;
@@ -100,7 +88,7 @@ function isTabDirty(tab) {
 }
 
 function hasUnsavedChanges() {
-  if (files[active]) files[active].content = view.state.doc.toString();
+  syncActiveBuffer();
   if (files.some(isTabDirty)) return true;
   if (currentExampleName && Object.prototype.hasOwnProperty.call(EXAMPLES, currentExampleName)) {
     const orig = EXAMPLES[currentExampleName];
@@ -108,6 +96,14 @@ function hasUnsavedChanges() {
     if (orig.some(o => !files.some(f => f.name === o.name))) return true;
   }
   return false;
+}
+
+function getDirtyNodeIds() {
+  const dirty = new Set();
+  for (const f of files) {
+    if (f.nodeId && isTabDirty(f)) dirty.add(f.nodeId);
+  }
+  return dirty;
 }
 
 function updateDirtyIndicators() {
@@ -118,6 +114,13 @@ function updateDirtyIndicators() {
       tabEls[i].classList.toggle('dirty', isTabDirty(files[i]));
     }
   }
+  const dirtyIds = getDirtyNodeIds();
+  const rows = $('file-tree')?.querySelectorAll('.tree-row[data-type="file"]');
+  if (rows) {
+    for (const row of rows) {
+      row.classList.toggle('dirty', dirtyIds.has(row.dataset.id));
+    }
+  }
   const saveBtn = $('save-project');
   if (saveBtn) saveBtn.classList.toggle('has-unsaved', dirtyAny);
   updateEditorFooter(dirtyAny);
@@ -126,7 +129,7 @@ function updateDirtyIndicators() {
 function updateEditorFooter(dirty = hasUnsavedChanges()) {
   const cur = files[active];
   let prefix = '';
-  if (cur && cur.path) prefix = `${cur.path} · `;
+  if (cur && cur.path) prefix = `${cur.path}${dirty ? ' (unsaved)' : ''} · `;
   else if (dirty) prefix = `${currentExampleName || 'Unsaved'} (unsaved) · `;
   $('editor-foot').textContent = `${prefix}C++17/C++20 · compiled entirely in your browser`;
 }
@@ -168,15 +171,29 @@ function syncEditorFromActive() {
 }
 
 function selectFile(i) {
-  flushAutoSave();
+  syncActiveBuffer();
   active = Math.max(0, Math.min(i, files.length - 1));
   syncEditorFromActive();
   view.focus();
 }
 
-function removeFile(i) {
+async function removeFile(i) {
   if (files.length === 1) return;
-  flushAutoSave();
+  syncActiveBuffer();
+  const target = files[i];
+  if (isTabDirty(target)) {
+    const choice = await promptUnsavedChanges(`closing "${target.name}"`);
+    if (!choice || choice === 'cancel') return;
+    if (choice === 'save') {
+      if (target.nodeId) {
+        updateFileContent(workspace, target.nodeId, target.content);
+      } else {
+        selectFile(i);
+        const saved = await saveCurrentProject();
+        if (!saved) return;
+      }
+    }
+  }
   files.splice(i, 1);
   if (active >= files.length) active = files.length - 1;
   syncEditorFromActive();
@@ -270,15 +287,25 @@ const modalTitle = $('ws-modal-title');
 const modalBody = $('ws-modal-body');
 const modalError = $('ws-modal-error');
 const modalSubmit = $('ws-modal-submit');
+const modalSecondary = $('ws-modal-secondary');
 const modalCancel = $('ws-modal-cancel');
 
 let modalHandler = null;
+let modalSecondaryHandler = null;
 let modalOnCancel = null;
 let modalSubmitted = false;
 modalCancel.onclick = () => modal.close();
+modalSecondary.onclick = () => {
+  if (!modalSecondaryHandler) return;
+  modalSubmitted = true;
+  const fn = modalSecondaryHandler;
+  modal.close();
+  fn();
+};
 modal.addEventListener('close', () => {
   const onCancel = !modalSubmitted ? modalOnCancel : null;
   modalHandler = null;
+  modalSecondaryHandler = null;
   modalOnCancel = null;
   modalSubmitted = false;
   if (onCancel) onCancel();
@@ -316,7 +343,7 @@ function buildFolderSelect(defaultFolderId = null, excludeIds = new Set()) {
   return sel;
 }
 
-function openModal({ title, submitLabel = 'OK', cancelLabel = 'Cancel', danger = false, build, onSubmit, onCancel = null }) {
+function openModal({ title, submitLabel = 'OK', cancelLabel = 'Cancel', secondary = null, danger = false, build, onSubmit, onCancel = null }) {
   hideTooltip();
   closeAllMenus();
   modalTitle.textContent = title;
@@ -326,6 +353,17 @@ function openModal({ title, submitLabel = 'OK', cancelLabel = 'Cancel', danger =
   modalSubmit.textContent = submitLabel;
   modalCancel.textContent = cancelLabel;
   modalSubmit.className = danger ? 'danger-btn' : 'primary';
+  if (secondary) {
+    modalSecondary.hidden = false;
+    modalSecondary.textContent = secondary.label;
+    modalSecondary.className = secondary.danger ? 'danger-btn' : '';
+    modalSecondaryHandler = secondary.onClick;
+  } else {
+    modalSecondary.hidden = true;
+    modalSecondary.textContent = '';
+    modalSecondary.className = '';
+    modalSecondaryHandler = null;
+  }
   modalSubmitted = false;
   modalOnCancel = onCancel;
   const controls = build(modalBody) || {};
@@ -368,7 +406,7 @@ function renderExampleOptions(selected) {
 
 function loadExample(name) {
   if (!Object.prototype.hasOwnProperty.call(EXAMPLES, name)) return false;
-  flushAutoSave();
+  syncActiveBuffer();
   currentExampleName = name;
   files = EXAMPLES[name].map(f => ({ name: f.name, content: f.content, nodeId: null, path: null }));
   active = 0;
@@ -378,33 +416,45 @@ function loadExample(name) {
   return true;
 }
 
-function confirmDiscardUnsaved() {
-  if (!hasUnsavedChanges()) return Promise.resolve(true);
-  const label = currentExampleName ? `"${currentExampleName}"` : 'this file';
+function promptUnsavedChanges(actionLabel = 'continuing') {
+  const dirtyNames = files.filter(isTabDirty).map(f => f.path || f.name);
+  const targetDesc = dirtyNames.length === 1
+    ? `"${dirtyNames[0]}"`
+    : (dirtyNames.length > 1
+      ? `${dirtyNames.length} files (${dirtyNames.slice(0, 3).join(', ')}${dirtyNames.length > 3 ? ', …' : ''})`
+      : (currentExampleName ? `"${currentExampleName}"` : 'your current files'));
   return new Promise((resolve) => {
     openModal({
       title: 'Unsaved changes',
-      submitLabel: 'Discard',
-      cancelLabel: 'Keep editing',
-      danger: true,
+      submitLabel: 'Save',
+      cancelLabel: 'Cancel',
+      secondary: { label: 'Discard', danger: true, onClick: () => resolve('discard') },
       build(body) {
         const p = document.createElement('p');
         p.className = 'ws-modal-msg';
-        p.textContent = `You have unsaved edits to ${label}. Discard them and continue?`;
+        p.textContent = `You have unsaved changes in ${targetDesc}. Do you want to save before ${actionLabel}?`;
         body.appendChild(p);
         return {};
       },
-      onSubmit() { resolve(true); },
-      onCancel() { resolve(false); },
+      onSubmit() { resolve('save'); },
+      onCancel() { resolve('cancel'); },
     });
   });
+}
+
+async function confirmDiscardUnsaved(actionLabel = 'continuing') {
+  if (!hasUnsavedChanges()) return true;
+  const choice = await promptUnsavedChanges(actionLabel);
+  if (choice === 'discard') return true;
+  if (choice === 'save') return await saveCurrentProject();
+  return false;
 }
 
 renderExampleOptions('Blank');
 select.onchange = async () => {
   const next = select.value;
   if (!next) return;
-  if (!(await confirmDiscardUnsaved())) {
+  if (!(await confirmDiscardUnsaved('switching examples'))) {
     select.value = currentExampleName || '';
     return;
   }
@@ -440,7 +490,7 @@ function syncOpenTabsFromWorkspace({ syncContent = false } = {}) {
 async function openWorkspaceFile(nodeId, { append = false, skipConfirm = false } = {}) {
   const node = getNodeById(workspace, nodeId);
   if (!node || node.type !== 'file') return;
-  flushAutoSave();
+  syncActiveBuffer();
 
   const existingIdx = files.findIndex(f => f.nodeId === nodeId);
   if (existingIdx >= 0) {
@@ -451,7 +501,7 @@ async function openWorkspaceFile(nodeId, { append = false, skipConfirm = false }
     return;
   }
 
-  if (!append && !skipConfirm && !(await confirmDiscardUnsaved())) return;
+  if (!append && !skipConfirm && !(await confirmDiscardUnsaved('opening another file'))) return;
 
   const entry = {
     name: node.name,
@@ -485,8 +535,8 @@ async function openFolderFiles(folderId) {
     setStatus(`Folder "${folder.name}" has no files to open.`, 'error');
     return;
   }
-  if (!(await confirmDiscardUnsaved())) return;
-  flushAutoSave();
+  if (!(await confirmDiscardUnsaved('continuing'))) return;
+  syncActiveBuffer();
   files = directFiles.map(n => ({
     name: n.name,
     content: n.content,
@@ -507,7 +557,7 @@ async function openFolderFiles(folderId) {
 }
 
 async function promptNewFile(parentId = selectedFolderId) {
-  if (!(await confirmDiscardUnsaved())) return;
+  if (!(await confirmDiscardUnsaved('continuing'))) return;
   openModal({
     title: 'New file',
     submitLabel: 'Create',
@@ -743,6 +793,7 @@ function renderFileTree() {
   }
 
   const activeNodeId = files[active]?.nodeId || null;
+  const dirtyNodeIds = getDirtyNodeIds();
 
   function renderBranch(parentId, depth) {
     const children = getChildren(workspace, parentId);
@@ -857,6 +908,7 @@ function renderFileTree() {
         if (isExpanded) renderBranch(node.id, depth + 1);
       } else {
         if (activeNodeId === node.id) row.classList.add('active-file');
+        if (dirtyNodeIds.has(node.id)) row.classList.add('dirty');
 
         const spacer = document.createElement('span');
         spacer.className = 'tree-chevron';
@@ -1015,10 +1067,12 @@ function openTreeMenu(node, anchorOrEvent) {
     addItem('Duplicate', () => handleDuplicateFile(node.id));
     addSep();
     addItem('Download', () => {
-      flushAutoSave();
+      syncActiveBuffer();
       const latest = getNodeById(workspace, node.id);
       if (!latest) return;
-      triggerBlobDownload(new Blob([latest.content], { type: 'text/plain;charset=utf-8' }), latest.name);
+      const openTab = files.find(f => f.nodeId === node.id);
+      const content = openTab ? openTab.content : latest.content;
+      triggerBlobDownload(new Blob([content], { type: 'text/plain;charset=utf-8' }), latest.name);
       setStatus(`Downloaded ${latest.name}.`);
     });
     addItem('Move to folder…', () => promptMoveNode(node.id));
@@ -1073,7 +1127,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeAllMe
 
 function exportAllAsZip() {
   closeAllMenus();
-  flushAutoSave();
+  syncActiveBuffer();
   if (!workspace.nodes.length) {
     setStatus('No saved files to export.', 'error');
     return;
@@ -1085,7 +1139,7 @@ function exportAllAsZip() {
 
 function exportFolderAsZip(folderId) {
   closeAllMenus();
-  flushAutoSave();
+  syncActiveBuffer();
   const folder = getNodeById(workspace, folderId);
   if (!folder || folder.type !== 'folder') return;
   const parentPath = folder.parentId ? getNodePath(workspace, folder.parentId) : '';
@@ -1097,7 +1151,7 @@ function exportFolderAsZip(folderId) {
 
 function promptExportSelected() {
   closeAllMenus();
-  flushAutoSave();
+  syncActiveBuffer();
   if (!workspace.nodes.length) {
     setStatus('No saved files to export.', 'error');
     return;
@@ -1280,7 +1334,7 @@ async function runImport({ files: incomingFiles, folders: incomingFolders, skipp
     setStatus(`No supported files to import${suffix}.`, skipped ? 'error' : '');
     return;
   }
-  flushAutoSave();
+  syncActiveBuffer();
   const conflicts = findImportConflicts(workspace, targetFolderId, incomingFiles);
   let conflictMode = 'copy';
   if (conflicts.length) {
@@ -1386,7 +1440,7 @@ $('new-file').onclick = () => {
       if (files.some(f => f.name.toLowerCase() === name.toLowerCase())) {
         throw new Error('That file is already open.');
       }
-      flushAutoSave();
+      syncActiveBuffer();
       if (isSavedContext) {
         const node = createFile(workspace, activeParentId, name, '', { autoExt: false });
         files.push({
@@ -1406,26 +1460,32 @@ $('new-file').onclick = () => {
 };
 
 function saveCurrentProject() {
-  flushAutoSave();
+  syncActiveBuffer();
   const activeTab = files[active];
 
-  // If already editing a saved file, persist it (and any unsaved companion tabs in the same folder).
+  // If already editing saved file(s), persist all dirty saved tabs (and any unsaved companion tabs).
   if (activeTab && activeTab.nodeId) {
     const activeNode = getNodeById(workspace, activeTab.nodeId);
     if (activeNode) {
-      updateFileContent(workspace, activeNode.id, activeTab.content);
-      for (const tab of files) {
-        if (!tab.nodeId) {
-          const { file } = upsertFile(workspace, activeNode.parentId, tab.name, tab.content, { autoExt: false });
-          tab.nodeId = file.id;
-          tab.name = file.name;
-          tab.path = getNodePath(workspace, file.id);
+      try {
+        for (const tab of files) {
+          if (tab.nodeId) {
+            updateFileContent(workspace, tab.nodeId, tab.content);
+          } else {
+            const { file } = upsertFile(workspace, activeNode.parentId, tab.name, tab.content, { autoExt: false });
+            tab.nodeId = file.id;
+            tab.name = file.name;
+            tab.path = getNodePath(workspace, file.id);
+          }
         }
+        renderTabs();
+        renderFileTree();
+        setStatus(`Saved ${getNodePath(workspace, activeNode.id)}.`);
+        return Promise.resolve(true);
+      } catch (err) {
+        setStatus('Could not save file: ' + ((err && err.message) || err), 'error');
+        return Promise.resolve(false);
       }
-      renderTabs();
-      renderFileTree();
-      setStatus(`Saved ${getNodePath(workspace, activeNode.id)}.`);
-      return;
     }
   }
 
@@ -1434,105 +1494,117 @@ function saveCurrentProject() {
     const suggested = currentExampleName && currentExampleName !== 'Blank'
       ? `${currentExampleName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.cpp`
       : (activeTab.name || 'main.cpp');
-    openModal({
-      title: 'Save file',
-      submitLabel: 'Save',
-      build(body) {
-        const nameField = document.createElement('div');
-        nameField.className = 'ws-field';
-        nameField.innerHTML = '<label for="ws-modal-name">File name</label>';
-        const input = document.createElement('input');
-        input.id = 'ws-modal-name';
-        input.type = 'text';
-        input.value = suggested;
-        input.autocomplete = 'off';
-        nameField.appendChild(input);
-        body.appendChild(nameField);
+    return new Promise((resolve) => {
+      openModal({
+        title: 'Save file',
+        submitLabel: 'Save',
+        build(body) {
+          const nameField = document.createElement('div');
+          nameField.className = 'ws-field';
+          nameField.innerHTML = '<label for="ws-modal-name">File name</label>';
+          const input = document.createElement('input');
+          input.id = 'ws-modal-name';
+          input.type = 'text';
+          input.value = suggested;
+          input.autocomplete = 'off';
+          nameField.appendChild(input);
+          body.appendChild(nameField);
 
-        const folderField = document.createElement('div');
-        folderField.className = 'ws-field';
-        folderField.innerHTML = '<label for="ws-modal-folder">Save in folder</label>';
-        const folderSel = buildFolderSelect(selectedFolderId);
-        folderField.appendChild(folderSel);
-        body.appendChild(folderField);
-        const dot = suggested.lastIndexOf('.');
-        return { input, folderSel, focus: input, selectRange: dot > 0 ? [0, dot] : [0, suggested.length] };
-      },
-      onSubmit({ input, folderSel }) {
-        const targetFolder = folderSel.value || null;
-        const { file, updated } = upsertFile(workspace, targetFolder, input.value, activeTab.content);
-        const path = getNodePath(workspace, file.id);
-        activeTab.nodeId = file.id;
-        activeTab.name = file.name;
-        activeTab.path = path;
-        currentExampleName = null;
-        select.value = '';
-        selectedFolderId = targetFolder;
-        renderTabs();
-        renderFileTree();
-        setStatus(`${updated ? 'Updated' : 'Saved'} ${path}.`);
-      },
+          const folderField = document.createElement('div');
+          folderField.className = 'ws-field';
+          folderField.innerHTML = '<label for="ws-modal-folder">Save in folder</label>';
+          const folderSel = buildFolderSelect(selectedFolderId);
+          folderField.appendChild(folderSel);
+          body.appendChild(folderField);
+          const dot = suggested.lastIndexOf('.');
+          return { input, folderSel, focus: input, selectRange: dot > 0 ? [0, dot] : [0, suggested.length] };
+        },
+        onSubmit({ input, folderSel }) {
+          const targetFolder = folderSel.value || null;
+          const { file, updated } = upsertFile(workspace, targetFolder, input.value, activeTab.content);
+          const path = getNodePath(workspace, file.id);
+          activeTab.nodeId = file.id;
+          activeTab.name = file.name;
+          activeTab.path = path;
+          currentExampleName = null;
+          select.value = '';
+          selectedFolderId = targetFolder;
+          renderTabs();
+          renderFileTree();
+          setStatus(`${updated ? 'Updated' : 'Saved'} ${path}.`);
+          resolve(true);
+        },
+        onCancel() { resolve(false); },
+      });
     });
-    return;
   }
 
   // Unsaved multi-file project: save all tabs into a folder.
   const suggestedFolder = currentExampleName && currentExampleName !== 'Blank'
     ? currentExampleName
     : 'My Project';
-  openModal({
-    title: 'Save files as folder',
-    submitLabel: 'Save',
-    build(body) {
-      const nameField = document.createElement('div');
-      nameField.className = 'ws-field';
-      nameField.innerHTML = '<label for="ws-modal-name">Folder name</label>';
-      const input = document.createElement('input');
-      input.id = 'ws-modal-name';
-      input.type = 'text';
-      input.value = suggestedFolder;
-      input.autocomplete = 'off';
-      nameField.appendChild(input);
-      body.appendChild(nameField);
+  return new Promise((resolve) => {
+    openModal({
+      title: 'Save files as folder',
+      submitLabel: 'Save',
+      build(body) {
+        const nameField = document.createElement('div');
+        nameField.className = 'ws-field';
+        nameField.innerHTML = '<label for="ws-modal-name">Folder name</label>';
+        const input = document.createElement('input');
+        input.id = 'ws-modal-name';
+        input.type = 'text';
+        input.value = suggestedFolder;
+        input.autocomplete = 'off';
+        nameField.appendChild(input);
+        body.appendChild(nameField);
 
-      const folderField = document.createElement('div');
-      folderField.className = 'ws-field';
-      folderField.innerHTML = '<label for="ws-modal-folder">Parent folder</label>';
-      const folderSel = buildFolderSelect(selectedFolderId);
-      folderField.appendChild(folderSel);
-      body.appendChild(folderField);
-      return { input, folderSel, focus: input };
-    },
-    onSubmit({ input, folderSel }) {
-      const parentFolder = folderSel.value || null;
-      const { folder, files: savedNodes, updated } = saveFilesAsFolder(
-        workspace,
-        parentFolder,
-        input.value,
-        files.map(f => ({ name: f.name, content: f.content })),
-      );
-      const byName = new Map(savedNodes.map(n => [n.name.toLowerCase(), n]));
-      for (const tab of files) {
-        const saved = byName.get(tab.name.toLowerCase());
-        if (saved) {
-          tab.nodeId = saved.id;
-          tab.name = saved.name;
-          tab.path = getNodePath(workspace, saved.id);
+        const folderField = document.createElement('div');
+        folderField.className = 'ws-field';
+        folderField.innerHTML = '<label for="ws-modal-folder">Parent folder</label>';
+        const folderSel = buildFolderSelect(selectedFolderId);
+        folderField.appendChild(folderSel);
+        body.appendChild(folderField);
+        return { input, folderSel, focus: input };
+      },
+      onSubmit({ input, folderSel }) {
+        const parentFolder = folderSel.value || null;
+        const { folder, files: savedNodes, updated } = saveFilesAsFolder(
+          workspace,
+          parentFolder,
+          input.value,
+          files.map(f => ({ name: f.name, content: f.content })),
+        );
+        const byName = new Map(savedNodes.map(n => [n.name.toLowerCase(), n]));
+        for (const tab of files) {
+          const saved = byName.get(tab.name.toLowerCase());
+          if (saved) {
+            tab.nodeId = saved.id;
+            tab.name = saved.name;
+            tab.path = getNodePath(workspace, saved.id);
+          }
         }
-      }
-      currentExampleName = null;
-      select.value = '';
-      selectedFolderId = folder.id;
-      renderTabs();
-      renderFileTree();
-      setStatus(`${updated ? 'Updated' : 'Saved'} folder "${getNodePath(workspace, folder.id)}".`);
-    },
+        currentExampleName = null;
+        select.value = '';
+        selectedFolderId = folder.id;
+        renderTabs();
+        renderFileTree();
+        setStatus(`${updated ? 'Updated' : 'Saved'} folder "${getNodePath(workspace, folder.id)}".`);
+        resolve(true);
+      },
+      onCancel() { resolve(false); },
+    });
   });
 }
 async function handleDuplicateFile(nodeId) {
-  flushAutoSave();
+  syncActiveBuffer();
   try {
-    const copy = duplicateFile(workspace, nodeId);
+    const node = getNodeById(workspace, nodeId);
+    if (!node || node.type !== 'file') throw new Error('File not found.');
+    const openTab = files.find(f => f.nodeId === nodeId);
+    const copy = openTab
+      ? createFile(workspace, node.parentId, suggestCopyName(workspace, node.parentId, node.name, true), openTab.content, { autoExt: false })
+      : duplicateFile(workspace, nodeId);
     await openWorkspaceFile(copy.id, { append: false });
     setStatus(`Duplicated to ${getNodePath(workspace, copy.id)}.`);
   } catch (err) {
@@ -1541,7 +1613,7 @@ async function handleDuplicateFile(nodeId) {
 }
 
 function saveAsCurrentFile() {
-  flushAutoSave();
+  syncActiveBuffer();
   const activeTab = files[active];
   if (!activeTab) return;
   const activeNode = activeTab.nodeId ? getNodeById(workspace, activeTab.nodeId) : null;
@@ -2065,7 +2137,7 @@ function run() {
   running = true;
   $('run').disabled = true;
   $('stop').disabled = false;
-  flushAutoSave();
+  syncActiveBuffer();
   clearAll();
   showPanel('terminal');
   const initial = termInput.value;
@@ -2095,6 +2167,18 @@ function setEditorFontSize(size) {
 }
 
 window.addEventListener('keydown', (e) => {
+  const isRefresh = e.key === 'F5' || ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'r' || e.key === 'R'));
+  if (isRefresh && hasUnsavedChanges() && !modal.open) {
+    e.preventDefault();
+    (async () => {
+      const proceed = await confirmDiscardUnsaved('refreshing the page');
+      if (proceed) {
+        allowUnload = true;
+        location.reload();
+      }
+    })();
+    return;
+  }
   if (!(e.ctrlKey || e.metaKey)) return;
   if (e.key === 'Enter') { e.preventDefault(); run(); }
   else if (!e.shiftKey && (e.key === 's' || e.key === 'S')) { e.preventDefault(); saveCurrentProject(); }

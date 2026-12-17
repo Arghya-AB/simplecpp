@@ -39,13 +39,16 @@ built-in starter examples.
   any folder row) to create `.cpp` files, headers, and arbitrarily nested
   sub-folders.
 - Click the save icon in the editor header (or press `Ctrl`/`Cmd` + `S`) to save
-  an unsaved file or multi-file set into any folder; edits to saved files are
-  also auto-saved. Modified built-in examples show an amber dot on the tab (and
-  highlight the Save button) and prompt before discarding edits if you switch
-  files or examples. Click the **Save as…** icon beside it (or press
-  `Ctrl`/`Cmd` + `Shift` + `S`) to save a copy under a new name or folder
-  without modifying the original, or choose **Duplicate** from a file's `⋯` (or
-  right-click) menu in the sidebar.
+  an unsaved file or multi-file set into any folder, or to save edits to an
+  existing saved file. Both saved files and built-in examples with unsaved
+  changes show an amber dot on the tab (and sidebar row for saved files),
+  highlight the Save button, and prompt to **Save**, **Discard**, or **Cancel**
+  when switching files/examples, closing a dirty tab, or refreshing with
+  `Ctrl`/`Cmd` + `R` or `F5` (closing the tab or clicking the browser's toolbar
+  reload button shows the browser's native leave confirmation). Click the
+  **Save as…** icon beside it (or press `Ctrl`/`Cmd` + `Shift` + `S`) to save a
+  copy under a new name or folder without modifying the original, or choose
+  **Duplicate** from a file's `⋯` (or right-click) menu in the sidebar.
 - Click any `.cpp` file in the sidebar to open, compile, and run it. Headers in
   the same folder or workspace remain available to `#include "..."`. To compile
   multiple `.cpp` files together, click **Open all files** on a folder or **+**

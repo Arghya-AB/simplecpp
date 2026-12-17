@@ -131,6 +131,10 @@ button.icon.sm:disabled { opacity: 0.35; cursor: default; }
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 12.5px;
 }
+.tree-row.dirty .tree-label::after {
+  content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--yellow); margin-left: 6px; vertical-align: middle;
+}
 .tree-row-actions {
   display: none; align-items: center; gap: 2px; flex: 0 0 auto;
 }

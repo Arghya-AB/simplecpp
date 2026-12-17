@@ -30,7 +30,7 @@ async function selectExample(name) {
   const modal = page.locator('#workspace-modal[open]');
   if (await modal.count()) {
     const title = await page.locator('#ws-modal-title').textContent();
-    if (/Unsaved changes/.test(title || '')) await page.click('#ws-modal-submit');
+    if (/Unsaved changes/.test(title || '')) await page.click('#ws-modal-secondary');
   }
 }
 
@@ -475,6 +475,8 @@ await page.click('#ws-modal-submit');
 await page.locator('#editor .cm-content').click();
 await page.keyboard.press('ControlOrMeta+A');
 await page.keyboard.insertText('#pragma once\ninline const char* greeting() { return "hello from subfolder"; }\n');
+await page.click('#save-project');
+await waitFor(/Saved Assignments\/Lab 1\/greet\.h/);
 
 // Create hello.cpp inside Assignments/Lab 1 (auto-appends .cpp when omitted)
 await page.locator('.tree-row[data-path="Assignments/Lab 1"]').hover();
@@ -761,7 +763,7 @@ check('Save As shows inline error on duplicate filename',
   /already exists/.test(await page.locator('#ws-modal-error').textContent()));
 await page.click('#ws-modal-cancel');
 
-/* 22. Warn before discarding unsaved edits to Examples. */
+/* 22. Unsaved indicators & Save / Discard / Cancel prompt (examples, saved files, and refresh). */
 console.log('\nUnsaved edits warning');
 await page.selectOption('#example-select', 'Welcome');
 check('clean example has no unsaved indicator',
@@ -775,31 +777,82 @@ check('editing example shows dirty dot and highlights Save',
   await page.locator('#save-project').evaluate(el => el.classList.contains('has-unsaved')) &&
   /\(unsaved\)/.test(await page.locator('#editor-foot').textContent()));
 
-// Switching example while dirty prompts and lets user keep editing.
+// Switching example while dirty prompts with Save, Discard, and Cancel.
 await page.selectOption('#example-select', 'Blank');
 await page.waitForSelector('#workspace-modal[open]');
-check('switching example prompts before discarding',
-  /Unsaved changes/.test(await page.locator('#ws-modal-title').textContent()));
+check('prompt offers Save, Discard, and Cancel buttons',
+  /Save/.test(await page.locator('#ws-modal-submit').textContent()) &&
+  /Discard/.test(await page.locator('#ws-modal-secondary').textContent()) &&
+  /Cancel/.test(await page.locator('#ws-modal-cancel').textContent()));
 await page.click('#ws-modal-cancel');
-check('keeping edits restores example dropdown and content',
+check('Cancel restores example dropdown and content',
   (await page.inputValue('#example-select')) === 'Welcome' &&
   /unsaved edit marker/.test(await page.evaluate(() =>
     [...document.querySelectorAll('#editor .cm-line')].map(e => e.textContent).join('\n'))));
 
-// Clicking a saved file while dirty prompts; Cancel preserves edits, Discard switches away.
+// Discard switches to a user-saved file cleanly.
 await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
 await page.waitForSelector('#workspace-modal[open]');
-await page.click('#ws-modal-cancel');
-check('cancelling sidebar switch preserves unsaved edits',
-  (await page.inputValue('#example-select')) === 'Welcome');
-
-await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
-await page.waitForSelector('#workspace-modal[open]');
-await page.click('#ws-modal-submit');
+await page.click('#ws-modal-secondary');
 await waitFor(/Opened Mixed\/good\.cpp/);
-check('discarding switches to saved file and clears unsaved indicator',
+check('Discard switches to saved file and clears unsaved indicator',
   (await page.locator('#file-tabs .tab.dirty').count()) === 0 &&
   !(await page.locator('#save-project').evaluate(el => el.classList.contains('has-unsaved'))));
+
+// Editing a user-saved file shows dirty dot on both tab and sidebar row.
+await page.locator('#editor .cm-content').click();
+await page.keyboard.press('End');
+await page.keyboard.insertText('\n// temp edit to discard');
+check('editing saved file shows dirty dot on tab and sidebar',
+  (await page.locator('#file-tabs .tab.dirty').count()) === 1 &&
+  (await page.locator('.tree-row[data-path="Mixed/good.cpp"].dirty').count()) === 1 &&
+  /\(unsaved\)/.test(await page.locator('#editor-foot').textContent()));
+
+// Discard leaves the original saved file intact.
+await page.selectOption('#example-select', 'Blank');
+await page.waitForSelector('#workspace-modal[open]');
+await page.click('#ws-modal-secondary');
+await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
+await waitFor(/Opened Mixed\/good\.cpp/);
+check('Discard preserves original saved file content',
+  !/temp edit to discard/.test(await page.evaluate(() =>
+    [...document.querySelectorAll('#editor .cm-line')].map(e => e.textContent).join('\n'))));
+
+// Pressing Save in the modal persists edits to the user-saved file before switching.
+await page.locator('#editor .cm-content').click();
+await page.keyboard.press('End');
+await page.keyboard.insertText('\n// saved via prompt');
+await page.selectOption('#example-select', 'Blank');
+await page.waitForSelector('#workspace-modal[open]');
+await page.click('#ws-modal-submit');
+await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
+await waitFor(/Opened Mixed\/good\.cpp/);
+check('Save in prompt persists edits to saved file',
+  /saved via prompt/.test(await page.evaluate(() =>
+    [...document.querySelectorAll('#editor .cm-line')].map(e => e.textContent).join('\n'))));
+
+// Keyboard refresh (F5) prompts Save / Discard / Cancel; Cancel stays, Save reloads cleanly.
+await page.locator('#editor .cm-content').click();
+await page.keyboard.press('End');
+await page.keyboard.insertText('\n// saved before refresh');
+await page.keyboard.press('F5');
+await page.waitForSelector('#workspace-modal[open]');
+check('F5 refresh shows Save / Discard / Cancel prompt',
+  /refreshing the page/.test(await page.locator('#workspace-modal .ws-modal-msg').textContent()));
+await page.click('#ws-modal-cancel');
+await page.keyboard.press('F5');
+await page.waitForSelector('#workspace-modal[open]');
+await Promise.all([
+  page.waitForEvent('load'),
+  page.click('#ws-modal-submit'),
+]);
+await page.waitForTimeout(1000);
+await page.waitForSelector('#editor .cm-content', { timeout: 30000 });
+await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
+await waitFor(/Opened Mixed\/good\.cpp/);
+check('Save on refresh persists changes across reload',
+  /saved before refresh/.test(await page.evaluate(() =>
+    [...document.querySelectorAll('#editor .cm-line')].map(e => e.textContent).join('\n'))));
 
 // Legacy simplecpp.projects migration on first load.
 console.log('\nLegacy projects migration');
