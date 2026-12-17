@@ -436,8 +436,9 @@ check('all four strokes survive program exit', strokePixels.every(n => n > 0),
 
 /* 19. Saving user projects locally and loading them after a reload. */
 console.log('\nSaved projects');
-check('save project button is in the topbar',
-  (await page.locator('.topbar #save-project').count()) === 1);
+check('save project icon is in the editor header',
+  (await page.locator('#editor-pane .pane-head #save-project').count()) === 1 &&
+  (await page.locator('.topbar #save-project').count()) === 0);
 await page.selectOption('#example-select', 'Multiple files');
 await page.locator('#editor .cm-content').click();
 await page.keyboard.press('ControlOrMeta+A');

@@ -30,11 +30,12 @@ program.
 
 ### Saving your own projects
 
-**Save project** prompts for a name and stores the current project in the
-browser's `localStorage`, so it remains available after reloads. Saved projects
-appear in the **Project** dropdown under **Saved projects**; selecting one
-restores all of its files and the previously active file. Saving again under
-the same name replaces the saved project. Built-in example names are reserved.
+The save icon in the editor header prompts for a name and stores the current
+project in the browser's `localStorage`, so it remains available after reloads.
+Saved projects appear in the **Project** dropdown under **Saved projects**;
+selecting one restores all of its files and the previously active file. Saving
+again under the same name replaces the saved project. Built-in example names
+are reserved.
 
 The stored value is a versioned JSON document under the
 `simplecpp.projects` key:

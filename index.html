@@ -52,7 +52,6 @@
         <div class="actions">
           <label for="example-select">Project</label>
           <select id="example-select"></select>
-          <button id="save-project" title="Save the current project in this browser">Save project</button>
           <label for="build-mode">Build</label>
           <select id="build-mode">
             <option value="fast" selected>Fast</option>
@@ -73,6 +72,9 @@
             <div id="file-tabs" class="tabs"></div>
             <button id="format" title="Format active file (Ctrl+Shift+F)">Format</button>
             <button id="new-file" class="icon" title="New C++ file">+</button>
+            <button id="save-project" class="icon" title="Save the current project in this browser" aria-label="Save project">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h9l3 3v9H2zM5 2v4h5V2M5 14V9h6v5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
             <button id="download" class="icon" title="Download active file" aria-label="Download active file">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1v8m0 0 3-3m-3 3L5 6M2 12v2h12v-2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
