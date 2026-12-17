@@ -277,7 +277,7 @@ await page.waitForFunction(() => /Formatted main\.cpp/.test(document.getElementB
   null, { timeout: 30000 });
 const formatted = await page.evaluate(() =>
   [...document.querySelectorAll('#editor .cm-line')].map(e => e.textContent).join('\n'));
-check('format button formats active file', /int main\(\) \{\n\s+int x = 0;/.test(formatted),
+check('format button formats active file with 4 spaces', /int main\(\) \{\n    int x = 0;/.test(formatted),
   JSON.stringify(formatted.slice(0, 160)));
 
 /* 12. Download saves the active file under its own name. */
@@ -853,6 +853,58 @@ await waitFor(/Opened Mixed\/good\.cpp/);
 check('Save on refresh persists changes across reload',
   /saved before refresh/.test(await page.evaluate(() =>
     [...document.querySelectorAll('#editor .cm-line')].map(e => e.textContent).join('\n'))));
+
+/* 23. Editor upgrades: autocomplete, Ln/Col, find, wrap, font buttons, theme, and persistence. */
+console.log('\nEditor upgrades & preferences');
+await selectExample('Blank');
+await page.locator('#editor .cm-content').click();
+await page.keyboard.type('initCa');
+await page.waitForSelector('.cm-tooltip-autocomplete', { timeout: 5000 });
+const acText = await page.locator('.cm-tooltip-autocomplete').textContent();
+check('simplecpp autocomplete shows initCanvas with signature',
+  /initCanvas/.test(acText || '') && /title/.test(acText || ''),
+  (acText || '').slice(0, 120));
+await page.keyboard.press('Escape');
+
+await page.keyboard.press('ControlOrMeta+A');
+await page.keyboard.insertText('line1\n    abcd');
+check('cursor indicator shows Ln 2, Col 9',
+  (await page.locator('#editor-cursor').textContent()) === 'Ln 2, Col 9',
+  await page.locator('#editor-cursor').textContent());
+
+await page.click('#editor-find');
+check('find button opens search panel', (await page.locator('#editor .cm-search').count()) === 1);
+await page.click('#editor-find');
+check('find button closes search panel', (await page.locator('#editor .cm-search').count()) === 0);
+
+await page.click('#editor-wrap');
+check('word wrap toggle enables wrapping',
+  (await page.locator('#editor .cm-lineWrapping').count()) === 1 &&
+  (await page.locator('#editor-wrap').getAttribute('aria-pressed')) === 'true');
+
+const sizeBeforeBtn = await editorFontSizePx();
+await page.click('#font-inc');
+await page.click('#font-inc');
+check('A+ button enlarges editor font', (await editorFontSizePx()) === sizeBeforeBtn + 2,
+  `${sizeBeforeBtn} -> ${await editorFontSizePx()}`);
+await page.click('#font-dec');
+check('A- button shrinks editor font', (await editorFontSizePx()) === sizeBeforeBtn + 1,
+  `${sizeBeforeBtn + 2} -> ${await editorFontSizePx()}`);
+
+await page.click('#toggle-theme');
+check('theme toggle switches to light theme',
+  (await page.evaluate(() => document.documentElement.dataset.theme)) === 'light');
+
+// Reset Blank to clean before reload so beforeunload does not prompt, then verify persisted prefs.
+await selectExample('Welcome');
+await page.reload({ waitUntil: 'load' });
+await page.waitForTimeout(1000);
+await page.waitForSelector('#editor .cm-content', { timeout: 30000 });
+check('theme, word wrap, and font size persist across reload',
+  (await page.evaluate(() => document.documentElement.dataset.theme)) === 'light' &&
+  (await page.locator('#editor .cm-lineWrapping').count()) === 1 &&
+  (await editorFontSizePx()) === sizeBeforeBtn + 1,
+  `theme=${await page.evaluate(() => document.documentElement.dataset.theme)} font=${await editorFontSizePx()}`);
 
 // Legacy simplecpp.projects migration on first load.
 console.log('\nLegacy projects migration');

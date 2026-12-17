@@ -161,11 +161,16 @@ example is a ready-made three-file project (`main.cpp`, `fractals.h`,
 `fractals.cpp`).
 
 The **Format** button next to the file tabs (or `Ctrl`/`Cmd` + `Shift` + `F`)
-runs real clang-format in WebAssembly on the active file. The download button
-beside **+** saves that file with its exact tab name. In the editor, **Tab**
-inserts four spaces and **Shift+Tab** outdents without moving focus out of the
-editor. **Ctrl/Cmd + +** enlarges the editor font, **Ctrl/Cmd + -** shrinks it,
-and **Ctrl/Cmd + 0** resets it.
+runs real clang-format in WebAssembly on the active file using **4-space**
+indentation (matching `Tab`). The download button beside **+** saves that file
+with its exact tab name. The editor also includes `simplecpp` and C++
+autocomplete with parameter signatures and snippets (`Tab` accepts a completion
+or advances snippet placeholders; otherwise inserts 4 spaces, and `Shift+Tab`
+outdents), subtle 4-space indent guides, highlighted matching brackets, a
+`Ln, Col` cursor indicator in the footer, and toolbar buttons for **Find &
+replace** (`Ctrl`/`Cmd` + `F`), **Word wrap**, **Font size** (`A−` / `A+`, or
+`Ctrl`/`Cmd` + `−`/`+`/`0`), and **Dark / Light theme** (in the top bar). Theme,
+word wrap, and font size are saved in `localStorage` under `simplecpp.prefs`.
 While a program is running, **Run** stays disabled and **Stop** terminates it;
 the editor and console are immediately usable again. Drag the borders between
 the editor/output and graphics/console to resize those panels; double-click a

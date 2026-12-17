@@ -1,10 +1,14 @@
 import { EditorView, basicSetup } from 'codemirror';
+import { Compartment } from '@codemirror/state';
 import { indentLess, indentMore } from '@codemirror/commands';
 import { indentUnit } from '@codemirror/language';
+import { acceptCompletion, nextSnippetField, prevSnippetField } from '@codemirror/autocomplete';
+import { openSearchPanel, closeSearchPanel, searchPanelOpen } from '@codemirror/search';
 import { keymap } from '@codemirror/view';
-import { cpp } from '@codemirror/lang-cpp';
+import { cpp, cppLanguage } from '@codemirror/lang-cpp';
 import { oneDark } from '@codemirror/theme-one-dark';
 import './styles.css';
+import { simplecppCompletionSource, editorIndentGuides } from './completions.js';
 import { defaultFiles, EXAMPLES } from './examples.js';
 import {
   loadWorkspace, getNodeById, getNodePath, getChildren, getAllFolders,
@@ -36,6 +40,51 @@ let running = false;
 const eventSab = makeEventBuffer();
 const stdinSab = makeStdinBuffer();
 
+/* ---------------- editor preferences ---------------- */
+const PREFS_STORAGE_KEY = 'simplecpp.prefs';
+const DEFAULT_EDITOR_FONT = 13;
+
+function loadPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PREFS_STORAGE_KEY) || '{}');
+    const theme = raw && raw.theme === 'light' ? 'light' : 'dark';
+    const fontSize = (raw && typeof raw.fontSize === 'number' && Number.isFinite(raw.fontSize))
+      ? Math.max(10, Math.min(32, Math.round(raw.fontSize)))
+      : DEFAULT_EDITOR_FONT;
+    const wordWrap = !!(raw && raw.wordWrap);
+    return { theme, fontSize, wordWrap };
+  } catch {
+    return { theme: 'dark', fontSize: DEFAULT_EDITOR_FONT, wordWrap: false };
+  }
+}
+
+const prefs = loadPrefs();
+let editorFontSize = prefs.fontSize;
+function savePrefs() {
+  try { localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs)); } catch {}
+}
+
+if (prefs.theme === 'light') document.documentElement.dataset.theme = 'light';
+else delete document.documentElement.dataset.theme;
+document.documentElement.style.setProperty('--editor-font-size', `${prefs.fontSize}px`);
+
+const lightEditorTheme = EditorView.theme({
+  '&': { backgroundColor: '#ffffff', color: '#1f2328' },
+  '.cm-gutters': { backgroundColor: '#f6f8fa', color: '#59636e', borderRight: '1px solid #d0d7de' },
+  '.cm-activeLineGutter': { backgroundColor: '#eaeef2' },
+  '.cm-activeLine': { backgroundColor: 'rgba(234, 238, 242, 0.55)' },
+  '&.cm-focused .cm-cursor': { borderLeftColor: '#0969da' },
+  '&.cm-focused .cm-selectionBackground, ::selection': { backgroundColor: '#b6e3ff' },
+  '.cm-tooltip': { backgroundColor: '#ffffff', color: '#1f2328', borderColor: '#d0d7de' },
+  '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: '#0969da', color: '#ffffff' },
+  '.cm-panels': { backgroundColor: '#f6f8fa', color: '#1f2328', borderColor: '#d0d7de' },
+  '.cm-textfield': { backgroundColor: '#ffffff', color: '#1f2328', borderColor: '#d0d7de' },
+  '.cm-button': { backgroundImage: 'none', backgroundColor: '#eaeef2', color: '#1f2328', borderColor: '#d0d7de' },
+}, { dark: false });
+
+const themeCompartment = new Compartment();
+const wrapCompartment = new Compartment();
+
 /* ---------------- editor ---------------- */
 const insertFourSpaces = (view) => {
   if (view.state.readOnly) return false;
@@ -43,17 +92,26 @@ const insertFourSpaces = (view) => {
   view.dispatch(view.state.replaceSelection('    '));
   return true;
 };
+const handleTab = (view) => nextSnippetField(view) || acceptCompletion(view) || insertFourSpaces(view);
+const handleShiftTab = (view) => prevSnippetField(view) || indentLess(view);
 
 const view = new EditorView({
   doc: files[active].content,
   extensions: [
-    keymap.of([{ key: 'Tab', run: insertFourSpaces, shift: indentLess }]),
-    basicSetup, cpp(), indentUnit.of('    '), oneDark,
+    keymap.of([{ key: 'Tab', run: handleTab, shift: handleShiftTab }]),
+    basicSetup,
+    cpp(),
+    cppLanguage.data.of({ autocomplete: simplecppCompletionSource }),
+    indentUnit.of('    '),
+    editorIndentGuides,
+    themeCompartment.of(prefs.theme === 'light' ? lightEditorTheme : oneDark),
+    wrapCompartment.of(prefs.wordWrap ? EditorView.lineWrapping : []),
     EditorView.updateListener.of(u => {
       if (u.docChanged && !syncingEditor) {
         files[active].content = u.state.doc.toString();
         updateDirtyIndicators();
       }
+      if (u.selectionSet || u.docChanged) updateCursorPosition();
     }),
     EditorView.theme({ '&': { fontSize: 'var(--editor-font-size, 13px)' }, '.cm-content': { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' } }),
   ],
@@ -126,12 +184,23 @@ function updateDirtyIndicators() {
   updateEditorFooter(dirtyAny);
 }
 
+function updateCursorPosition() {
+  const el = $('editor-cursor');
+  if (!el || !view) return;
+  const sel = view.state.selection.main;
+  const line = view.state.doc.lineAt(sel.head);
+  const col = sel.head - line.from + 1;
+  const extra = sel.empty ? '' : ` (${sel.to - sel.from} sel)`;
+  el.textContent = `Ln ${line.number}, Col ${col}${extra}`;
+}
+
 function updateEditorFooter(dirty = hasUnsavedChanges()) {
   const cur = files[active];
   let prefix = '';
   if (cur && cur.path) prefix = `${cur.path}${dirty ? ' (unsaved)' : ''} · `;
   else if (dirty) prefix = `${currentExampleName || 'Unsaved'} (unsaved) · `;
-  $('editor-foot').textContent = `${prefix}C++17/C++20 · compiled entirely in your browser`;
+  const infoEl = $('editor-foot-info');
+  if (infoEl) infoEl.textContent = `${prefix}C++17/C++20 · compiled entirely in your browser`;
 }
 
 function renderTabs() {
@@ -1803,8 +1872,8 @@ window.addEventListener('resize', () => {
 
 /* ---------------- formatter ---------------- */
 // Real clang-format, compiled to WebAssembly. Loaded on first use so it never
-// delays startup. The style is a plain, forgiving default (2 spaces, no tabs).
-const FORMAT_STYLE = '{BasedOnStyle: LLVM, IndentWidth: 2, UseTab: Never}';
+// delays startup. Uses 4 spaces and no tabs to match the editor's Tab key.
+const FORMAT_STYLE = '{BasedOnStyle: LLVM, IndentWidth: 4, UseTab: Never}';
 let formatterPromise;
 function getFormatter() {
   return (formatterPromise ??= import('@wasm-fmt/clang-format/vite')
@@ -2157,14 +2226,71 @@ function run() {
 }
 $('run').onclick = run;
 
-const DEFAULT_EDITOR_FONT = 13;
-let editorFontSize = DEFAULT_EDITOR_FONT;
+const ICON_SUN = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+const ICON_MOON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12.8 9.8A5.2 5.2 0 1 1 6.2 3.2a4.2 4.2 0 0 0 6.6 6.6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+
+function syncThemeButton() {
+  const btn = $('toggle-theme');
+  const isLight = prefs.theme === 'light';
+  btn.innerHTML = isLight ? ICON_MOON : ICON_SUN;
+  btn.setAttribute('aria-pressed', String(isLight));
+  const tip = isLight ? 'Switch to dark theme' : 'Switch to light theme';
+  btn.removeAttribute('title');
+  btn.dataset.tooltip = tip;
+}
+
+function setTheme(theme) {
+  prefs.theme = theme === 'light' ? 'light' : 'dark';
+  if (prefs.theme === 'light') document.documentElement.dataset.theme = 'light';
+  else delete document.documentElement.dataset.theme;
+  view.dispatch({ effects: themeCompartment.reconfigure(prefs.theme === 'light' ? lightEditorTheme : oneDark) });
+  syncThemeButton();
+  savePrefs();
+}
+syncThemeButton();
+$('toggle-theme').onclick = () => {
+  setTheme(prefs.theme === 'light' ? 'dark' : 'light');
+  setStatus(`Switched to ${prefs.theme} theme.`);
+};
+
+function syncWrapButton() {
+  const btn = $('editor-wrap');
+  btn.classList.toggle('active', prefs.wordWrap);
+  btn.setAttribute('aria-pressed', String(prefs.wordWrap));
+}
+function setWordWrap(enabled) {
+  prefs.wordWrap = !!enabled;
+  view.dispatch({ effects: wrapCompartment.reconfigure(prefs.wordWrap ? EditorView.lineWrapping : []) });
+  syncWrapButton();
+  savePrefs();
+}
+syncWrapButton();
+$('editor-wrap').onclick = () => {
+  setWordWrap(!prefs.wordWrap);
+  setStatus(`Word wrap ${prefs.wordWrap ? 'on' : 'off'}.`);
+  view.focus();
+};
+
+$('editor-find').onclick = () => {
+  if (searchPanelOpen(view.state)) {
+    closeSearchPanel(view);
+    view.focus();
+  } else {
+    openSearchPanel(view);
+  }
+};
+
 function setEditorFontSize(size) {
   editorFontSize = Math.max(10, Math.min(32, size));
+  prefs.fontSize = editorFontSize;
   document.documentElement.style.setProperty('--editor-font-size', editorFontSize + 'px');
+  savePrefs();
   setStatus(`Editor font: ${editorFontSize}px.`);
   view.requestMeasure();
 }
+$('font-dec').onclick = () => setEditorFontSize(editorFontSize - 1);
+$('font-inc').onclick = () => setEditorFontSize(editorFontSize + 1);
+updateCursorPosition();
 
 window.addEventListener('keydown', (e) => {
   const isRefresh = e.key === 'F5' || ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'r' || e.key === 'R'));
