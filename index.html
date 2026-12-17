@@ -131,6 +131,9 @@
               <button id="save-project" class="icon" title="Save to Saved Files (Ctrl+S)" aria-label="Save file">
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h9l3 3v9H2zM5 2v4h5V2M5 14V9h6v5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </button>
+              <button id="save-as-project" class="icon" title="Save as… (Ctrl+Shift+S)" aria-label="Save file as">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h8.5L13 4.5v5M2 2v11.5h7M5 2v3.5h4.5V2M12.5 9.5v5M10 12h5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
               <button id="download" class="icon" title="Download active file" aria-label="Download active file">
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1v8m0 0 3-3m-3 3L5 6M2 12v2h12v-2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </button>
@@ -202,6 +205,7 @@
         <span id="status">Ready.</span>
         <span id="env-info" class="muted"></span>
       </footer>
+      <div id="tree-context-menu" class="popup-menu tree-ctx-menu" role="menu" hidden></div>
       <div id="app-tooltip" class="app-tooltip" role="tooltip" hidden></div>
     </div>
     <script type="module" src="/src/main.js"></script>

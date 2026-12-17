@@ -40,7 +40,10 @@ built-in starter examples.
   sub-folders.
 - Click the save icon in the editor header (or press `Ctrl`/`Cmd` + `S`) to save
   an unsaved file or multi-file set into any folder; edits to saved files are
-  also auto-saved.
+  also auto-saved. Click the **Save as…** icon beside it (or press
+  `Ctrl`/`Cmd` + `Shift` + `S`) to save a copy under a new name or folder
+  without modifying the original, or click **Duplicate** on any file row in the
+  sidebar.
 - Click any `.cpp` file in the sidebar to open, compile, and run it. Headers in
   the same folder or workspace remain available to `#include "..."`. To compile
   multiple `.cpp` files together, click **Open all files** on a folder or **+**

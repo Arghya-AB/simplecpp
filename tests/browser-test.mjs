@@ -532,8 +532,14 @@ await page.waitForTimeout(1500);
 await page.waitForSelector('#editor .cm-content', { timeout: 30000 });
 check('nested subfolder file persists after reload',
   (await page.locator('.tree-row[data-path="Assignments/Lab 1/hello.cpp"]').count()) === 1);
-await page.locator('.tree-row[data-path="Saved Shapes"]').hover();
-await page.locator('.tree-row[data-path="Saved Shapes"] button[aria-label="Open all files in Saved Shapes"]').click();
+async function clickTreeAction(path, name, label) {
+  const row = page.locator(`.tree-row[data-path="${path}"]`);
+  await row.hover();
+  await row.locator(`button[aria-label="Actions for ${name}"]`).click();
+  await page.locator('#tree-context-menu button', { hasText: new RegExp(`^${label}$`) }).click();
+}
+
+await clickTreeAction('Saved Shapes', 'Saved Shapes', 'Open all files in tabs');
 const restoredTabs = await page.locator('#file-tabs .tab').allTextContents();
 check('opening saved folder restores all tabs',
   restoredTabs.some(t => /main\.cpp/.test(t)) &&
@@ -547,15 +553,13 @@ check('restored saved folder compiles and runs',
   JSON.stringify((await stdout()).slice(-80)));
 
 // Rename and move a file into Assignments/Lab 1, then toggle sidebar.
-await page.locator('.tree-row[data-path="Assignments/Lab 1/hello.cpp"]').hover();
-await page.locator('.tree-row[data-path="Assignments/Lab 1/hello.cpp"] button[aria-label="Rename hello.cpp"]').click();
+await clickTreeAction('Assignments/Lab 1/hello.cpp', 'hello.cpp', 'Rename');
 await page.fill('#ws-modal-name', 'welcome_lab.cpp');
 await page.click('#ws-modal-submit');
 check('renamed file updates path in sidebar',
   (await page.locator('.tree-row[data-path="Assignments/Lab 1/welcome_lab.cpp"]').count()) === 1);
 
-await page.locator('.tree-row[data-path="Assignments/Lab 1/welcome_lab.cpp"]').hover();
-await page.locator('.tree-row[data-path="Assignments/Lab 1/welcome_lab.cpp"] button[aria-label="Move welcome_lab.cpp"]').click();
+await clickTreeAction('Assignments/Lab 1/welcome_lab.cpp', 'welcome_lab.cpp', 'Move to folder…');
 await page.selectOption('#ws-modal-folder', '');
 await page.click('#ws-modal-submit');
 check('moved file appears at root',
@@ -599,11 +603,10 @@ check('exported zip contains nested folder structure',
   allZipNames.includes('welcome_lab.cpp'),
   JSON.stringify(allZipNames));
 
-// Export a single folder as .zip via row hover action.
-await page.locator('.tree-row[data-path="Saved Shapes"]').hover();
+// Export a single folder as .zip via the row actions menu.
 const [folderZipDownload] = await Promise.all([
   page.waitForEvent('download'),
-  page.locator('.tree-row[data-path="Saved Shapes"] button[aria-label="Download Saved Shapes as .zip"]').click(),
+  clickTreeAction('Saved Shapes', 'Saved Shapes', 'Download as \\.zip'),
 ]);
 check('export single folder downloads <folder>.zip',
   folderZipDownload.suggestedFilename() === 'Saved Shapes.zip',
@@ -703,14 +706,51 @@ check('unsupported and hidden files are skipped on import',
   /skipped/.test(await status()),
   await status());
 await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
+await waitFor(/Opened Mixed\/good\.cpp/);
 await page.click('#run');
 await waitFinished();
 check('imported file inside folder compiles and runs',
   /filtered ok/.test(await stdout()) && !(await errors()).trim(),
-  JSON.stringify((await stdout()).slice(-80)));
+  `out=${JSON.stringify((await stdout()).slice(-80))} status=${JSON.stringify(await status())} err=${JSON.stringify((await errors()).slice(0, 120))}`);
 
 await rm(tmpZipPath, { force: true });
 await rm(mixedZipPath, { force: true });
+
+/* 21. Duplicate file & Save As… */
+console.log('\nDuplicate & Save As');
+await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
+await clickTreeAction('Mixed/good.cpp', 'good.cpp', 'Duplicate');
+await page.waitForSelector('.tree-row[data-path="Mixed/good (2).cpp"]');
+check('duplicate creates a copy in the same folder',
+  (await page.locator('.tree-row[data-path="Mixed/good (2).cpp"]').count()) === 1 &&
+  await page.locator('.tree-row[data-path="Mixed/good (2).cpp"]').evaluate(el => el.classList.contains('active-file')));
+
+// Save As… into another folder without modifying the original file.
+await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
+await page.click('#save-as-project');
+await page.fill('#ws-modal-name', 'forked.cpp');
+const labFolderId = await page.locator('.tree-row[data-path="Assignments/Lab 1"]').getAttribute('data-id');
+await page.selectOption('#ws-modal-folder', labFolderId);
+await page.click('#ws-modal-submit');
+await page.waitForSelector('.tree-row[data-path="Assignments/Lab 1/forked.cpp"]');
+await page.locator('#editor .cm-content').click();
+await page.keyboard.press('ControlOrMeta+A');
+await page.keyboard.insertText('#include <simplecpp>\nint main(){ cout << "forked ok" << endl; return 0; }\n');
+await page.click('#save-project');
+await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
+const origContent = await page.evaluate(() =>
+  [...document.querySelectorAll('#editor .cm-line')].map(e => e.textContent).join('\n'));
+check('editing Save As fork leaves original unchanged', /filtered ok/.test(origContent),
+  JSON.stringify(origContent.slice(0, 80)));
+
+// Save As… refuses to silently overwrite an existing file (shows inline error).
+await page.keyboard.press('ControlOrMeta+Shift+S');
+await page.fill('#ws-modal-name', 'good (2).cpp');
+await page.click('#ws-modal-submit');
+check('Save As shows inline error on duplicate filename',
+  await page.locator('#ws-modal-error').isVisible() &&
+  /already exists/.test(await page.locator('#ws-modal-error').textContent()));
+await page.click('#ws-modal-cancel');
 
 // Legacy simplecpp.projects migration on first load.
 console.log('\nLegacy projects migration');

@@ -12,6 +12,7 @@ import {
   saveFilesAsFolder, updateFileContent, renameNode, moveNode, deleteNode,
   toggleFolderExpanded, collapseAllFolders, expandAncestors, isHeaderFile, isSourceFile,
   getHeaderFilesForCompilation, collectExportEntries, findImportConflicts, importEntries,
+  suggestCopyName, duplicateFile,
 } from './workspace.js';
 import { createZipBlob, readFileListForImport, readDataTransferForImport } from './zip.js';
 import { makeEventBuffer, makeStdinBuffer, pushEvent, pushStdin, resetEvents, resetStdin, EventType } from './shared.js';
@@ -341,12 +342,7 @@ const ICON_FOLDER = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3
 const ICON_FILE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5h6.5L13 5v9.5H3zM9.5 1.5V5H13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
 const ICON_NEW_FILE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5h6.5L13 5v9.5H3zM9.5 1.5V5H13M8 7.5v4M6 9.5h4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ICON_NEW_FOLDER = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4.5l1.5 1.8h7v7.7h-13zM8 7.3v3.8M6.1 9.2h3.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const ICON_OPEN_FOLDER = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><line x1="2" y1="6" x2="14" y2="6" stroke="currentColor" stroke-width="1.3"/></svg>';
-const ICON_ADD_TAB = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
-const ICON_MOVE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13L13 3M7 3h6v6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const ICON_RENAME = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11 2.5l2.5 2.5-8 8H3v-2.5z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
-const ICON_DOWNLOAD = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3-3m-3 3L5 7M2.5 11.5v2h11v-2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const ICON_DELETE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+const ICON_MORE = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2" fill="currentColor"/><circle cx="8" cy="8" r="1.2" fill="currentColor"/><circle cx="12.5" cy="8" r="1.2" fill="currentColor"/></svg>';
 
 function syncOpenTabsFromWorkspace({ syncContent = false } = {}) {
   let activeContentChanged = false;
@@ -709,12 +705,14 @@ function renderFileTree() {
         actions.append(
           makeActionButton(ICON_NEW_FILE, `New file in ${node.name}`, () => promptNewFile(node.id)),
           makeActionButton(ICON_NEW_FOLDER, `New subfolder in ${node.name}`, () => promptNewFolder(node.id)),
-          makeActionButton(ICON_OPEN_FOLDER, `Open all files in ${node.name}`, () => openFolderFiles(node.id)),
-          makeActionButton(ICON_DOWNLOAD, `Download ${node.name} as .zip`, () => exportFolderAsZip(node.id)),
-          makeActionButton(ICON_RENAME, `Rename ${node.name}`, () => promptRenameNode(node.id)),
-          makeActionButton(ICON_DELETE, `Delete ${node.name}`, () => promptDeleteNode(node.id), 'danger'),
+          makeActionButton(ICON_MORE, `Actions for ${node.name}`, (e) => openTreeMenu(node, e.currentTarget)),
         );
         row.appendChild(actions);
+
+        row.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          openTreeMenu(node, e);
+        });
 
         row.onclick = () => {
           selectedFolderId = node.id;
@@ -800,12 +798,14 @@ function renderFileTree() {
         const actions = document.createElement('span');
         actions.className = 'tree-row-actions';
         actions.append(
-          makeActionButton(ICON_ADD_TAB, `Open ${node.name} in new tab`, () => openWorkspaceFile(node.id, { append: true })),
-          makeActionButton(ICON_MOVE, `Move ${node.name}`, () => promptMoveNode(node.id)),
-          makeActionButton(ICON_RENAME, `Rename ${node.name}`, () => promptRenameNode(node.id)),
-          makeActionButton(ICON_DELETE, `Delete ${node.name}`, () => promptDeleteNode(node.id), 'danger'),
+          makeActionButton(ICON_MORE, `Actions for ${node.name}`, (e) => openTreeMenu(node, e.currentTarget)),
         );
         row.appendChild(actions);
+
+        row.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          openTreeMenu(node, e);
+        });
 
         row.onclick = (e) => {
           const append = e.ctrlKey || e.metaKey || (isHeaderFile(node.name) && files.some(f => isSourceFile(f.name)));
@@ -892,12 +892,82 @@ const importBtn = $('sidebar-import-btn');
 const importMenu = $('import-menu');
 const exportBtn = $('sidebar-export-btn');
 const exportMenu = $('export-menu');
+const treeCtxMenu = $('tree-context-menu');
 
 function closeAllMenus() {
   if (importMenu) importMenu.hidden = true;
   if (exportMenu) exportMenu.hidden = true;
+  if (treeCtxMenu) treeCtxMenu.hidden = true;
   if (importBtn) importBtn.setAttribute('aria-expanded', 'false');
   if (exportBtn) exportBtn.setAttribute('aria-expanded', 'false');
+}
+
+function openTreeMenu(node, anchorOrEvent) {
+  closeAllMenus();
+  hideTooltip();
+  treeCtxMenu.innerHTML = '';
+
+  const addItem = (label, onClick, { danger = false } = {}) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('role', 'menuitem');
+    if (danger) btn.className = 'danger';
+    btn.textContent = label;
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      closeAllMenus();
+      onClick();
+    };
+    treeCtxMenu.appendChild(btn);
+  };
+  const addSep = () => treeCtxMenu.appendChild(document.createElement('hr'));
+
+  if (node.type === 'folder') {
+    addItem('New file…', () => promptNewFile(node.id));
+    addItem('New subfolder…', () => promptNewFolder(node.id));
+    addItem('Open all files in tabs', () => openFolderFiles(node.id));
+    addSep();
+    addItem('Download as .zip', () => exportFolderAsZip(node.id));
+    addItem('Move to folder…', () => promptMoveNode(node.id));
+    addItem('Rename', () => promptRenameNode(node.id));
+    addSep();
+    addItem('Delete', () => promptDeleteNode(node.id), { danger: true });
+  } else {
+    addItem('Open in new tab', () => openWorkspaceFile(node.id, { append: true }));
+    addItem('Duplicate', () => handleDuplicateFile(node.id));
+    addSep();
+    addItem('Download', () => {
+      flushAutoSave();
+      const latest = getNodeById(workspace, node.id);
+      if (!latest) return;
+      triggerBlobDownload(new Blob([latest.content], { type: 'text/plain;charset=utf-8' }), latest.name);
+      setStatus(`Downloaded ${latest.name}.`);
+    });
+    addItem('Move to folder…', () => promptMoveNode(node.id));
+    addItem('Rename', () => promptRenameNode(node.id));
+    addSep();
+    addItem('Delete', () => promptDeleteNode(node.id), { danger: true });
+  }
+
+  treeCtxMenu.hidden = false;
+  const menuRect = treeCtxMenu.getBoundingClientRect();
+  const margin = 8;
+  let x, y;
+  if (anchorOrEvent instanceof Element) {
+    const r = anchorOrEvent.getBoundingClientRect();
+    x = r.right - menuRect.width;
+    y = r.bottom + 4;
+    if (x < margin) x = r.left;
+  } else {
+    x = anchorOrEvent.clientX;
+    y = anchorOrEvent.clientY;
+  }
+  x = Math.max(margin, Math.min(window.innerWidth - menuRect.width - margin, x));
+  if (y + menuRect.height + margin > window.innerHeight) {
+    y = Math.max(margin, y - menuRect.height - (anchorOrEvent instanceof Element ? anchorOrEvent.getBoundingClientRect().height + 8 : 0));
+  }
+  treeCtxMenu.style.left = `${Math.round(x)}px`;
+  treeCtxMenu.style.top = `${Math.round(y)}px`;
 }
 
 function toggleMenu(btn, menu) {
@@ -914,8 +984,13 @@ importBtn.onclick = (e) => { e.stopPropagation(); toggleMenu(importBtn, importMe
 exportBtn.onclick = (e) => { e.stopPropagation(); toggleMenu(exportBtn, exportMenu); };
 document.addEventListener('click', (e) => {
   if (!(e.target instanceof Element)) return;
-  if (!e.target.closest('.menu-anchor')) closeAllMenus();
+  if (!e.target.closest('.menu-anchor') && !e.target.closest('#tree-context-menu')) closeAllMenus();
 });
+document.addEventListener('scroll', (e) => {
+  if (treeCtxMenu && !treeCtxMenu.hidden && !(e.target instanceof Element && e.target.closest('#tree-context-menu'))) {
+    closeAllMenus();
+  }
+}, true);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeAllMenus(); });
 
 function exportAllAsZip() {
@@ -1376,7 +1451,73 @@ function saveCurrentProject() {
     },
   });
 }
+function handleDuplicateFile(nodeId) {
+  flushAutoSave();
+  try {
+    const copy = duplicateFile(workspace, nodeId);
+    openWorkspaceFile(copy.id, { append: false });
+    setStatus(`Duplicated to ${getNodePath(workspace, copy.id)}.`);
+  } catch (err) {
+    setStatus('Could not duplicate file: ' + ((err && err.message) || err), 'error');
+  }
+}
+
+function saveAsCurrentFile() {
+  flushAutoSave();
+  const activeTab = files[active];
+  if (!activeTab) return;
+  const activeNode = activeTab.nodeId ? getNodeById(workspace, activeTab.nodeId) : null;
+  const defaultFolderId = activeNode ? activeNode.parentId : selectedFolderId;
+  const baseName = activeTab.name || 'main.cpp';
+  const suggested = activeNode
+    ? suggestCopyName(workspace, defaultFolderId, baseName, true)
+    : (currentExampleName && currentExampleName !== 'Blank'
+      ? `${currentExampleName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.cpp`
+      : baseName);
+
+  openModal({
+    title: 'Save file as',
+    submitLabel: 'Save As',
+    build(body) {
+      const nameField = document.createElement('div');
+      nameField.className = 'ws-field';
+      nameField.innerHTML = '<label for="ws-modal-name">New file name</label>';
+      const input = document.createElement('input');
+      input.id = 'ws-modal-name';
+      input.type = 'text';
+      input.value = suggested;
+      input.autocomplete = 'off';
+      nameField.appendChild(input);
+      body.appendChild(nameField);
+
+      const folderField = document.createElement('div');
+      folderField.className = 'ws-field';
+      folderField.innerHTML = '<label for="ws-modal-folder">Save in folder</label>';
+      const folderSel = buildFolderSelect(defaultFolderId);
+      folderField.appendChild(folderSel);
+      body.appendChild(folderField);
+      const dot = suggested.lastIndexOf('.');
+      return { input, folderSel, focus: input, selectRange: dot > 0 ? [0, dot] : [0, suggested.length] };
+    },
+    onSubmit({ input, folderSel }) {
+      const targetFolder = folderSel.value || null;
+      const created = createFile(workspace, targetFolder, input.value, activeTab.content);
+      const path = getNodePath(workspace, created.id);
+      activeTab.nodeId = created.id;
+      activeTab.name = created.name;
+      activeTab.path = path;
+      currentExampleName = null;
+      select.value = '';
+      selectedFolderId = targetFolder;
+      renderTabs();
+      renderFileTree();
+      setStatus(`Saved as ${path}.`);
+    },
+  });
+}
+
 $('save-project').onclick = saveCurrentProject;
+$('save-as-project').onclick = saveAsCurrentFile;
 renderTabs();
 renderFileTree();
 
@@ -1879,6 +2020,7 @@ window.addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey)) return;
   if (e.key === 'Enter') { e.preventDefault(); run(); }
   else if (!e.shiftKey && (e.key === 's' || e.key === 'S')) { e.preventDefault(); saveCurrentProject(); }
+  else if (e.shiftKey && (e.key === 'S' || e.key === 's')) { e.preventDefault(); saveAsCurrentFile(); }
   else if (e.shiftKey && (e.key === 'F' || e.key === 'f')) { e.preventDefault(); formatActiveFile(); }
   else if (e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '+') {
     e.preventDefault();

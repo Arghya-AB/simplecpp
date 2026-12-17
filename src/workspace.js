@@ -489,6 +489,17 @@ export function moveNode(state, id, targetParentId) {
   return node;
 }
 
+export function suggestCopyName(state, parentId, desiredName, isFile = true) {
+  return uniqueSiblingName(state.nodes, parentId ?? null, desiredName, isFile);
+}
+
+export function duplicateFile(state, fileId) {
+  const node = getNodeById(state, fileId);
+  if (!node || node.type !== 'file') throw new Error('File not found.');
+  const copyName = uniqueSiblingName(state.nodes, node.parentId, node.name, true);
+  return createFile(state, node.parentId, copyName, node.content, { autoExt: false });
+}
+
 export function deleteNode(state, id) {
   const node = getNodeById(state, id);
   if (!node) return [];
