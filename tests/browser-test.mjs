@@ -558,6 +558,20 @@ await page.click('#ws-modal-submit');
 check('moved file appears at root',
   (await page.locator('.tree-row[data-path="welcome_lab.cpp"]').count()) === 1);
 
+// Fast tooltip appears promptly on hover without waiting for native OS delay.
+await page.locator('#sidebar-collapse-all').hover();
+await page.waitForTimeout(220);
+check('custom tooltip appears quickly on hover',
+  await page.locator('#app-tooltip').isVisible() &&
+  /Collapse all folders/.test(await page.locator('#app-tooltip').textContent()),
+  await page.locator('#app-tooltip').textContent());
+await page.locator('#sidebar-collapse-all').click();
+check('collapse all folders hides nested subfolder and disables button',
+  (await page.locator('.tree-row[data-path="Assignments/Lab 1"]').count()) === 0 &&
+  (await page.locator('.tree-row[data-path="Assignments"]').getAttribute('aria-expanded')) === 'false' &&
+  await page.locator('#sidebar-collapse-all').isDisabled());
+check('tooltip hides after clicking button', !(await page.locator('#app-tooltip').isVisible()));
+
 await page.click('#toggle-sidebar');
 check('sidebar can be collapsed', !(await page.locator('#sidebar-pane').isVisible()));
 await page.click('#toggle-sidebar');

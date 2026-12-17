@@ -495,6 +495,13 @@ export function toggleFolderExpanded(state, folderId, force) {
   return expand;
 }
 
+export function collapseAllFolders(state) {
+  if (!state.expanded.length) return false;
+  state.expanded = [];
+  saveWorkspace(state);
+  return true;
+}
+
 export function getHeaderFilesForCompilation(state, excludePaths = new Set()) {
   const headers = [];
   for (const node of state.nodes) {

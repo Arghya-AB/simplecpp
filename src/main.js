@@ -10,7 +10,7 @@ import {
   loadWorkspace, getNodeById, getNodePath, getChildren, getAllFolders,
   getDescendantIds, isDescendant, createFolder, createFile, upsertFile,
   saveFilesAsFolder, updateFileContent, renameNode, moveNode, deleteNode,
-  toggleFolderExpanded, expandAncestors, isHeaderFile, isSourceFile,
+  toggleFolderExpanded, collapseAllFolders, expandAncestors, isHeaderFile, isSourceFile,
   getHeaderFilesForCompilation,
 } from './workspace.js';
 import { makeEventBuffer, makeStdinBuffer, pushEvent, pushStdin, resetEvents, resetStdin, EventType } from './shared.js';
@@ -137,6 +137,87 @@ function removeFile(i) {
   syncEditorFromActive();
 }
 
+/* ---------------- fast tooltips ---------------- */
+const tooltipEl = $('app-tooltip');
+let tooltipTimer = null;
+let tooltipTarget = null;
+let tooltipWarmUntil = 0;
+
+function readTooltipText(el) {
+  if (!el || !(el instanceof Element)) return '';
+  if (el.hasAttribute('title')) {
+    const t = el.getAttribute('title') || '';
+    if (t) el.dataset.tooltip = t;
+    el.removeAttribute('title');
+  }
+  return el.dataset.tooltip || '';
+}
+
+function positionTooltip(target) {
+  const rect = target.getBoundingClientRect();
+  tooltipEl.hidden = false;
+  const tipRect = tooltipEl.getBoundingClientRect();
+  const margin = 8;
+  const gap = 6;
+  let left = rect.left + (rect.width - tipRect.width) / 2;
+  left = Math.max(margin, Math.min(window.innerWidth - tipRect.width - margin, left));
+  let top = rect.bottom + gap;
+  if (top + tipRect.height + margin > window.innerHeight && rect.top - tipRect.height - gap >= margin) {
+    top = rect.top - tipRect.height - gap;
+  }
+  tooltipEl.style.left = `${Math.round(left)}px`;
+  tooltipEl.style.top = `${Math.round(top)}px`;
+}
+
+function hideTooltip() {
+  if (tooltipTimer) {
+    clearTimeout(tooltipTimer);
+    tooltipTimer = null;
+  }
+  if (!tooltipEl.hidden) tooltipWarmUntil = Date.now() + 250;
+  tooltipTarget = null;
+  tooltipEl.classList.remove('visible');
+  tooltipEl.hidden = true;
+}
+
+function scheduleTooltip(target) {
+  const text = readTooltipText(target);
+  if (!text) { hideTooltip(); return; }
+  if (tooltipTarget === target && !tooltipEl.hidden) return;
+  if (tooltipTimer) clearTimeout(tooltipTimer);
+  tooltipTarget = target;
+  const show = () => {
+    tooltipTimer = null;
+    if (tooltipTarget !== target || !document.contains(target)) return;
+    tooltipEl.textContent = text;
+    positionTooltip(target);
+    tooltipEl.classList.add('visible');
+  };
+  const delay = Date.now() < tooltipWarmUntil ? 0 : 120;
+  if (delay === 0) show();
+  else tooltipTimer = setTimeout(show, delay);
+}
+
+document.addEventListener('mouseover', (e) => {
+  const target = e.target instanceof Element ? e.target.closest('[data-tooltip], [title]') : null;
+  if (!target || target.matches(':disabled') || (running && target.id === 'canvas')) { hideTooltip(); return; }
+  scheduleTooltip(target);
+});
+document.addEventListener('mouseout', (e) => {
+  if (!tooltipTarget) return;
+  const related = e.relatedTarget instanceof Element ? e.relatedTarget : null;
+  if (!related || !tooltipTarget.contains(related)) hideTooltip();
+});
+document.addEventListener('focusin', (e) => {
+  const target = e.target instanceof Element ? e.target.closest('[data-tooltip], [title]') : null;
+  if (!target || target.matches(':disabled')) return;
+  scheduleTooltip(target);
+});
+document.addEventListener('focusout', hideTooltip);
+document.addEventListener('pointerdown', hideTooltip, true);
+document.addEventListener('scroll', hideTooltip, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideTooltip(); }, true);
+
 /* ---------------- modal dialog ---------------- */
 const modal = $('workspace-modal');
 const modalForm = $('ws-modal-form');
@@ -182,6 +263,7 @@ function buildFolderSelect(defaultFolderId = null, excludeIds = new Set()) {
 }
 
 function openModal({ title, submitLabel = 'OK', danger = false, build, onSubmit }) {
+  hideTooltip();
   modalTitle.textContent = title;
   modalBody.innerHTML = '';
   modalError.hidden = true;
@@ -512,9 +594,12 @@ function makeActionButton(iconHtml, title, onClick, extraClass = '') {
 }
 
 function renderFileTree() {
+  hideTooltip();
   const container = $('file-tree');
   container.innerHTML = '';
   const query = filterQuery.trim().toLowerCase();
+  const collapseBtn = $('sidebar-collapse-all');
+  if (collapseBtn) collapseBtn.disabled = !!query || workspace.expanded.length === 0;
 
   if (!workspace.nodes.length) {
     const empty = document.createElement('div');
@@ -737,6 +822,13 @@ fileTreeEl.addEventListener('drop', (e) => {
 
 $('sidebar-new-file').onclick = () => promptNewFile(selectedFolderId);
 $('sidebar-new-folder').onclick = () => promptNewFolder(selectedFolderId);
+$('sidebar-collapse-all').onclick = () => {
+  if (collapseAllFolders(workspace)) {
+    selectedFolderId = null;
+    renderFileTree();
+    setStatus('Collapsed all folders.');
+  }
+};
 $('sidebar-search').addEventListener('input', (e) => {
   filterQuery = e.target.value;
   renderFileTree();

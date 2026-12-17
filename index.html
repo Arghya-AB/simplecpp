@@ -82,6 +82,9 @@
               <button id="sidebar-new-folder" class="icon sm" title="New folder" aria-label="New folder">
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4.5l1.5 1.8h7v7.7h-13zM8 7.3v3.8M6.1 9.2h3.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </button>
+              <button id="sidebar-collapse-all" class="icon sm" title="Collapse all folders" aria-label="Collapse all folders">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.5L8 6l3.5-3.5M4.5 13.5L8 10l3.5 3.5M2.5 8h11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
             </div>
           </div>
           <div class="sidebar-search-wrap">
@@ -175,6 +178,7 @@
         <span id="status">Ready.</span>
         <span id="env-info" class="muted"></span>
       </footer>
+      <div id="app-tooltip" class="app-tooltip" role="tooltip" hidden></div>
     </div>
     <script type="module" src="/src/main.js"></script>
   </body>
