@@ -21,7 +21,8 @@
     "@codemirror/view": "^6.44.2",
     "@wasm-fmt/clang-format": "^23.1.1",
     "browsercc": "^0.1.1",
-    "codemirror": "^6.0.2"
+    "codemirror": "^6.0.2",
+    "fflate": "^0.8.4"
   },
   "devDependencies": {
     "playwright": "^1.65.1",

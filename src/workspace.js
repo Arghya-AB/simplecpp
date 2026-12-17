@@ -22,6 +22,7 @@ export const WORKSPACE_FORMAT_VERSION = 1;
 
 const HEADER_EXT_RE = /\.(h|hpp|hh|hxx)$/i;
 const SOURCE_EXT_RE = /\.(cpp|cc|cxx|c)$/i;
+const IMPORTABLE_EXT_RE = /\.(cpp|cc|cxx|c|h|hpp|hh|hxx|txt)$/i;
 
 let idCounter = 0;
 function makeId(prefix) {
@@ -35,6 +36,14 @@ export function isHeaderFile(name) {
 
 export function isSourceFile(name) {
   return SOURCE_EXT_RE.test(name);
+}
+
+export function isImportableFileName(name) {
+  return typeof name === 'string' && IMPORTABLE_EXT_RE.test(name.trim());
+}
+
+export function isHiddenOrSystemSegment(segment) {
+  return typeof segment !== 'string' || !segment || segment === '__MACOSX' || segment.startsWith('.');
 }
 
 export function ensureCppExtension(name) {
@@ -224,7 +233,14 @@ export function saveWorkspace(state) {
     )),
     expanded: [...new Set((state.expanded || []).filter(id => folderIds.has(id)))],
   };
-  localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(payload));
+  try {
+    localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(payload));
+  } catch (err) {
+    if (err && (err.name === 'QuotaExceededError' || err.code === 22)) {
+      throw new Error('Browser storage is full (~5 MB limit). Export or delete some files to free space.');
+    }
+    throw err;
+  }
 }
 
 export function getNodeById(state, id) {
@@ -511,4 +527,147 @@ export function getHeaderFilesForCompilation(state, excludePaths = new Set()) {
     headers.push({ name: path, content: node.content });
   }
   return headers;
+}
+
+export function collectExportEntries(state, selectedIds = null, { stripPrefix = '' } = {}) {
+  let allowedIds;
+  if (selectedIds === null) {
+    allowedIds = new Set(state.nodes.map(n => n.id));
+  } else {
+    allowedIds = new Set();
+    for (const id of selectedIds) {
+      const node = getNodeById(state, id);
+      if (!node) continue;
+      allowedIds.add(node.id);
+      if (node.type === 'folder') {
+        for (const desc of getDescendantIds(state, node.id)) allowedIds.add(desc);
+      }
+    }
+  }
+
+  const prefix = stripPrefix ? stripPrefix.replace(/\/+$/, '') + '/' : '';
+  const relPath = (full) => (prefix && full.startsWith(prefix) ? full.slice(prefix.length) : full);
+  const entries = [];
+
+  for (const node of state.nodes) {
+    if (!allowedIds.has(node.id)) continue;
+    if (node.type === 'file') {
+      entries.push({ path: relPath(getNodePath(state, node.id)), content: node.content, isFolder: false });
+    } else if (node.type === 'folder') {
+      const hasIncludedChild = state.nodes.some(n => n.parentId === node.id && allowedIds.has(n.id));
+      if (!hasIncludedChild) {
+        entries.push({ path: relPath(getNodePath(state, node.id)), isFolder: true });
+      }
+    }
+  }
+
+  entries.sort((a, b) => a.path.localeCompare(b.path, undefined, { sensitivity: 'base' }));
+  return entries;
+}
+
+function resolveExistingFolderPath(state, baseParentId, segments) {
+  let cur = baseParentId || null;
+  for (const seg of segments) {
+    const match = findSiblingByName(state, cur, seg);
+    if (!match || match.type !== 'folder') return { exists: false, folderId: null };
+    cur = match.id;
+  }
+  return { exists: true, folderId: cur };
+}
+
+export function findImportConflicts(state, baseParentId, incomingFiles) {
+  const conflicts = [];
+  const seen = new Set();
+  const basePath = baseParentId ? getNodePath(state, baseParentId) : '';
+  for (const item of incomingFiles) {
+    const parts = item.path.split('/').filter(Boolean);
+    if (!parts.length) continue;
+    const fileName = parts.pop();
+    const { exists, folderId } = resolveExistingFolderPath(state, baseParentId, parts);
+    if (!exists) continue;
+    const existing = findSiblingByName(state, folderId, fileName);
+    if (existing) {
+      const display = basePath ? `${basePath}/${item.path}` : item.path;
+      const key = display.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        conflicts.push(display);
+      }
+    }
+  }
+  return conflicts;
+}
+
+export function importEntries(state, baseParentId, incomingFiles, incomingFolders = [], conflictMode = 'copy') {
+  const prevNodes = state.nodes.map(n => ({ ...n }));
+  const prevExpanded = [...state.expanded];
+
+  let created = 0;
+  let overwritten = 0;
+  let foldersCreated = 0;
+  const importedNodes = [];
+  const rootParent = baseParentId ? getNodeById(state, baseParentId) : null;
+  const startParentId = (rootParent && rootParent.type === 'folder') ? rootParent.id : null;
+
+  function ensureFolder(segments) {
+    let cur = startParentId;
+    for (const seg of segments) {
+      const v = validateNodeName(seg);
+      if (!v.ok) continue;
+      const existing = findSiblingByName(state, cur, v.name);
+      if (existing && existing.type === 'folder') {
+        cur = existing.id;
+      } else {
+        const folderName = existing ? uniqueSiblingName(state.nodes, cur, v.name, false) : v.name;
+        const folder = { id: makeId('f'), type: 'folder', name: folderName, parentId: cur };
+        state.nodes.push(folder);
+        foldersCreated += 1;
+        cur = folder.id;
+      }
+      if (!state.expanded.includes(cur)) state.expanded.push(cur);
+    }
+    return cur;
+  }
+
+  try {
+    if (startParentId) expandAncestors(state, startParentId);
+    for (const folderPath of incomingFolders) {
+      const parts = folderPath.split('/').filter(Boolean);
+      if (parts.length) ensureFolder(parts);
+    }
+
+    for (const item of incomingFiles) {
+      const parts = item.path.split('/').filter(Boolean);
+      if (!parts.length) continue;
+      const rawFileName = parts.pop();
+      const v = validateNodeName(rawFileName);
+      if (!v.ok) continue;
+      const folderId = ensureFolder(parts);
+      const existing = findSiblingByName(state, folderId, v.name);
+      if (existing && existing.type === 'file' && conflictMode === 'overwrite') {
+        existing.content = typeof item.content === 'string' ? item.content : '';
+        overwritten += 1;
+        importedNodes.push(existing);
+      } else {
+        const finalName = existing ? uniqueSiblingName(state.nodes, folderId, v.name, true) : v.name;
+        const file = {
+          id: makeId('n'),
+          type: 'file',
+          name: finalName,
+          parentId: folderId,
+          content: typeof item.content === 'string' ? item.content : '',
+        };
+        state.nodes.push(file);
+        created += 1;
+        importedNodes.push(file);
+      }
+    }
+
+    saveWorkspace(state);
+    return { created, overwritten, foldersCreated, importedNodes };
+  } catch (err) {
+    state.nodes = prevNodes;
+    state.expanded = prevExpanded;
+    throw err;
+  }
 }

@@ -1,5 +1,8 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { firefox } from 'playwright';
+import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 
 const base = process.env.BASE_URL || 'http://localhost:4173/';
 const browser = await firefox.launch({ headless: true });
@@ -576,6 +579,138 @@ await page.click('#toggle-sidebar');
 check('sidebar can be collapsed', !(await page.locator('#sidebar-pane').isVisible()));
 await page.click('#toggle-sidebar');
 check('sidebar can be expanded again', await page.locator('#sidebar-pane').isVisible());
+
+/* 20. Export & Import (.zip, folders, single/multiple files, conflict prompt, filtering). */
+console.log('\nExport & Import');
+await page.click('#sidebar-export-btn');
+const [allZipDownload] = await Promise.all([
+  page.waitForEvent('download'),
+  page.click('#export-all-item'),
+]);
+check('export all downloads simplecpp-workspace.zip',
+  allZipDownload.suggestedFilename() === 'simplecpp-workspace.zip',
+  allZipDownload.suggestedFilename());
+const allZipBuf = await readFile(await allZipDownload.path());
+const allZipEntries = unzipSync(new Uint8Array(allZipBuf));
+const allZipNames = Object.keys(allZipEntries);
+check('exported zip contains nested folder structure',
+  allZipNames.includes('Assignments/Lab 1/greet.h') &&
+  allZipNames.includes('Saved Shapes/main.cpp') &&
+  allZipNames.includes('welcome_lab.cpp'),
+  JSON.stringify(allZipNames));
+
+// Export a single folder as .zip via row hover action.
+await page.locator('.tree-row[data-path="Saved Shapes"]').hover();
+const [folderZipDownload] = await Promise.all([
+  page.waitForEvent('download'),
+  page.locator('.tree-row[data-path="Saved Shapes"] button[aria-label="Download Saved Shapes as .zip"]').click(),
+]);
+check('export single folder downloads <folder>.zip',
+  folderZipDownload.suggestedFilename() === 'Saved Shapes.zip',
+  folderZipDownload.suggestedFilename());
+const folderZipNames = Object.keys(unzipSync(new Uint8Array(await readFile(await folderZipDownload.path()))));
+check('single folder zip preserves folder prefix',
+  folderZipNames.includes('Saved Shapes/main.cpp') && !folderZipNames.includes('welcome_lab.cpp'),
+  JSON.stringify(folderZipNames));
+
+// Export selected subset: uncheck all, pick 1 file -> downloads single file directly.
+await page.click('#sidebar-export-btn');
+await page.click('#export-select-item');
+await page.locator('.export-picker-links button', { hasText: 'Clear' }).click();
+await page.locator('.export-tree-row', { hasText: 'welcome_lab.cpp' }).locator('input').check();
+const [singlePickDownload] = await Promise.all([
+  page.waitForEvent('download'),
+  page.click('#ws-modal-submit'),
+]);
+check('selecting a single file in export modal downloads it directly',
+  singlePickDownload.suggestedFilename() === 'welcome_lab.cpp',
+  singlePickDownload.suggestedFilename());
+
+// Clear workspace and re-import the exported .zip backup.
+const tmpZipPath = join(tmpdir(), `simplecpp-test-backup-${Date.now()}.zip`);
+await writeFile(tmpZipPath, allZipBuf);
+await page.evaluate(() => {
+  localStorage.setItem('simplecpp.workspace', JSON.stringify({
+    format: 'simplecpp-workspace', version: 1, nodes: [], expanded: [],
+  }));
+});
+await page.reload({ waitUntil: 'load' });
+await page.waitForTimeout(1000);
+await page.waitForSelector('#editor .cm-content', { timeout: 30000 });
+check('workspace starts empty after clearing', (await page.locator('.tree-row').count()) === 0);
+
+await page.setInputFiles('#import-files-input', tmpZipPath);
+await page.waitForSelector('.tree-row[data-path="Assignments/Lab 1/greet.h"]');
+check('importing zip restores nested folders and files',
+  (await page.locator('.tree-row[data-path="Saved Shapes/main.cpp"]').count()) === 1 &&
+  (await page.locator('.tree-row[data-path="welcome_lab.cpp"]').count()) === 1);
+
+// Conflict prompt: import welcome_lab.cpp again -> Create copy.
+const conflictFile1 = {
+  name: 'welcome_lab.cpp',
+  mimeType: 'text/plain',
+  buffer: Buffer.from('#include <simplecpp>\nint main(){ cout << "copy version" << endl; return 0; }\n'),
+};
+await page.setInputFiles('#import-files-input', conflictFile1);
+await page.waitForSelector('#ws-conflict-copy');
+check('conflict modal asks to overwrite or create copy',
+  await page.locator('#ws-conflict-copy').isVisible() &&
+  await page.locator('#ws-conflict-overwrite').isVisible());
+await page.check('#ws-conflict-copy');
+await page.click('#ws-modal-submit');
+await page.waitForSelector('.tree-row[data-path="welcome_lab (2).cpp"]');
+check('choosing create copy saves welcome_lab (2).cpp',
+  (await page.locator('.tree-row[data-path="welcome_lab.cpp"]').count()) === 1 &&
+  (await page.locator('.tree-row[data-path="welcome_lab (2).cpp"]').count()) === 1);
+
+// Conflict prompt: open welcome_lab.cpp, import again -> Overwrite (editor updates live).
+await page.locator('.tree-row[data-path="welcome_lab.cpp"]').click();
+const conflictFile2 = {
+  name: 'welcome_lab.cpp',
+  mimeType: 'text/plain',
+  buffer: Buffer.from('#include <simplecpp>\nint main(){ cout << "overwritten version" << endl; return 0; }\n'),
+};
+await page.setInputFiles('#import-files-input', conflictFile2);
+await page.waitForSelector('#ws-conflict-overwrite');
+await page.check('#ws-conflict-overwrite');
+await page.click('#ws-modal-submit');
+await page.waitForFunction(() => /overwritten/.test(document.getElementById('status').textContent));
+const overwrittenEditor = await page.evaluate(() =>
+  [...document.querySelectorAll('#editor .cm-line')].map(e => e.textContent).join('\n'));
+check('choosing overwrite updates existing file and open editor',
+  /overwritten version/.test(overwrittenEditor),
+  JSON.stringify(overwrittenEditor.slice(0, 100)));
+
+// Filtering unsupported/system files inside an imported .zip (simulating a folder with build artifacts).
+const mixedZipPath = join(tmpdir(), `simplecpp-test-mixed-${Date.now()}.zip`);
+const mixedZip = zipSync({
+  'Mixed/good.cpp': strToU8('#include <simplecpp>\nint main(){ cout << "filtered ok" << endl; return 0; }\n'),
+  'Mixed/notes.txt': strToU8('readme notes'),
+  'Mixed/.DS_Store': strToU8('junk'),
+  'Mixed/a.out': new Uint8Array([0, 1, 2, 3]),
+  'Mixed/helper.o': new Uint8Array([4, 5, 6]),
+  '__MACOSX/Mixed/._good.cpp': strToU8('appledouble'),
+});
+await writeFile(mixedZipPath, mixedZip);
+await page.setInputFiles('#import-files-input', mixedZipPath);
+await page.waitForSelector('.tree-row[data-path="Mixed/good.cpp"]');
+check('unsupported and hidden files are skipped on import',
+  (await page.locator('.tree-row[data-path="Mixed/good.cpp"]').count()) === 1 &&
+  (await page.locator('.tree-row[data-path="Mixed/notes.txt"]').count()) === 1 &&
+  (await page.locator('.tree-row[data-path="Mixed/.DS_Store"]').count()) === 0 &&
+  (await page.locator('.tree-row[data-path="Mixed/a.out"]').count()) === 0 &&
+  (await page.locator('.tree-row[data-path="Mixed/helper.o"]').count()) === 0 &&
+  /skipped/.test(await status()),
+  await status());
+await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
+await page.click('#run');
+await waitFinished();
+check('imported file inside folder compiles and runs',
+  /filtered ok/.test(await stdout()) && !(await errors()).trim(),
+  JSON.stringify((await stdout()).slice(-80)));
+
+await rm(tmpZipPath, { force: true });
+await rm(mixedZipPath, { force: true });
 
 // Legacy simplecpp.projects migration on first load.
 console.log('\nLegacy projects migration');

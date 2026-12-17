@@ -46,7 +46,21 @@ built-in starter examples.
   multiple `.cpp` files together, click **Open all files** on a folder or **+**
   (`Ctrl`/`Cmd` + click) on additional files.
 - Drag and drop (or use the row actions) to move, rename, or delete items, and
-  use the filter box to search large collections.
+  use the filter box or **Collapse all folders** button to navigate large
+  collections.
+- Use **Import** and **Export** at the bottom of the sidebar to back up and
+  restore your workspace:
+  - **Export**: download all saved files and folders as a single `.zip`,
+    download any individual folder as a `.zip` (from its row hover icon), or
+    pick specific files and folders to export (selecting a single file downloads
+    it directly; multiple items download as a `.zip`).
+  - **Import**: upload single/multiple files, an entire folder hierarchy, or a
+    `.zip` backup—or drag and drop files, folders, or `.zip` archives directly
+    from disk into the sidebar or onto a folder. Non-code/system files (such as
+    `.DS_Store`, `.o`, `.out`, and hidden folders) are automatically skipped;
+    only `.cpp`, `.cc`, `.cxx`, `.c`, `.h`, `.hpp`, `.hh`, `.hxx`, and `.txt`
+    files are imported. When an imported file collides with an existing name,
+    you are asked whether to **Overwrite** or **Create copy**.
 
 The workspace is stored as a versioned JSON document under the
 `simplecpp.workspace` key (existing projects from `simplecpp.projects` are

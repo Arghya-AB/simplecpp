@@ -91,6 +91,30 @@
             <input type="search" id="sidebar-search" placeholder="Filter saved files…" aria-label="Filter saved files" autocomplete="off" spellcheck="false" />
           </div>
           <div class="file-tree" id="file-tree" role="tree" aria-label="Saved files and folders"></div>
+          <div class="sidebar-foot">
+            <div class="menu-anchor">
+              <button type="button" id="sidebar-import-btn" class="sidebar-foot-btn" title="Import files, folder, or .zip" aria-haspopup="menu" aria-expanded="false">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10V2m0 0L5 5m3-3l3 3M2 11.5V14h12v-2.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                Import
+              </button>
+              <div id="import-menu" class="popup-menu" role="menu" hidden>
+                <button type="button" id="import-files-item" role="menuitem">Upload files or .zip…</button>
+                <button type="button" id="import-folder-item" role="menuitem">Upload folder…</button>
+              </div>
+            </div>
+            <div class="menu-anchor">
+              <button type="button" id="sidebar-export-btn" class="sidebar-foot-btn" title="Export saved files as .zip" aria-haspopup="menu" aria-expanded="false">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0L5 7m3 3l3-3M2 11.5V14h12v-2.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                Export
+              </button>
+              <div id="export-menu" class="popup-menu align-right" role="menu" hidden>
+                <button type="button" id="export-all-item" role="menuitem">Export all (.zip)</button>
+                <button type="button" id="export-select-item" role="menuitem">Select files &amp; folders (.zip)…</button>
+              </div>
+            </div>
+            <input type="file" id="import-files-input" multiple accept=".cpp,.cc,.cxx,.c,.h,.hpp,.hh,.hxx,.txt,.zip" hidden />
+            <input type="file" id="import-folder-input" webkitdirectory multiple hidden />
+          </div>
         </aside>
 
         <div id="sidebar-splitter" class="splitter splitter-vertical" role="separator"

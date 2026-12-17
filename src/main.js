@@ -11,8 +11,9 @@ import {
   getDescendantIds, isDescendant, createFolder, createFile, upsertFile,
   saveFilesAsFolder, updateFileContent, renameNode, moveNode, deleteNode,
   toggleFolderExpanded, collapseAllFolders, expandAncestors, isHeaderFile, isSourceFile,
-  getHeaderFilesForCompilation,
+  getHeaderFilesForCompilation, collectExportEntries, findImportConflicts, importEntries,
 } from './workspace.js';
+import { createZipBlob, readFileListForImport, readDataTransferForImport } from './zip.js';
 import { makeEventBuffer, makeStdinBuffer, pushEvent, pushStdin, resetEvents, resetStdin, EventType } from './shared.js';
 
 const $ = (id) => document.getElementById(id);
@@ -228,8 +229,16 @@ const modalSubmit = $('ws-modal-submit');
 const modalCancel = $('ws-modal-cancel');
 
 let modalHandler = null;
+let modalOnCancel = null;
+let modalSubmitted = false;
 modalCancel.onclick = () => modal.close();
-modal.addEventListener('close', () => { modalHandler = null; });
+modal.addEventListener('close', () => {
+  const onCancel = !modalSubmitted ? modalOnCancel : null;
+  modalHandler = null;
+  modalOnCancel = null;
+  modalSubmitted = false;
+  if (onCancel) onCancel();
+});
 modalForm.addEventListener('submit', (e) => {
   e.preventDefault();
   if (!modalHandler) { modal.close(); return; }
@@ -237,6 +246,7 @@ modalForm.addEventListener('submit', (e) => {
   modalError.textContent = '';
   try {
     modalHandler();
+    modalSubmitted = true;
     modal.close();
   } catch (err) {
     modalError.textContent = (err && err.message) || String(err);
@@ -262,14 +272,17 @@ function buildFolderSelect(defaultFolderId = null, excludeIds = new Set()) {
   return sel;
 }
 
-function openModal({ title, submitLabel = 'OK', danger = false, build, onSubmit }) {
+function openModal({ title, submitLabel = 'OK', danger = false, build, onSubmit, onCancel = null }) {
   hideTooltip();
+  closeAllMenus();
   modalTitle.textContent = title;
   modalBody.innerHTML = '';
   modalError.hidden = true;
   modalError.textContent = '';
   modalSubmit.textContent = submitLabel;
   modalSubmit.className = danger ? 'danger-btn' : 'primary';
+  modalSubmitted = false;
+  modalOnCancel = onCancel;
   const controls = build(modalBody) || {};
   modalHandler = () => onSubmit(controls);
   modal.showModal();
@@ -332,18 +345,26 @@ const ICON_OPEN_FOLDER = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2
 const ICON_ADD_TAB = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 const ICON_MOVE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13L13 3M7 3h6v6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ICON_RENAME = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11 2.5l2.5 2.5-8 8H3v-2.5z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
+const ICON_DOWNLOAD = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3-3m-3 3L5 7M2.5 11.5v2h11v-2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ICON_DELETE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
 
-function syncOpenTabsFromWorkspace() {
-  for (const tab of files) {
+function syncOpenTabsFromWorkspace({ syncContent = false } = {}) {
+  let activeContentChanged = false;
+  for (let i = 0; i < files.length; i++) {
+    const tab = files[i];
     if (!tab.nodeId) continue;
     const node = getNodeById(workspace, tab.nodeId);
     if (node && node.type === 'file') {
       tab.name = node.name;
       tab.path = getNodePath(workspace, node.id);
+      if (syncContent && tab.content !== node.content) {
+        tab.content = node.content;
+        if (i === active) activeContentChanged = true;
+      }
     }
   }
-  renderTabs();
+  if (activeContentChanged) syncEditorFromActive();
+  else renderTabs();
 }
 
 function openWorkspaceFile(nodeId, { append = false } = {}) {
@@ -600,6 +621,8 @@ function renderFileTree() {
   const query = filterQuery.trim().toLowerCase();
   const collapseBtn = $('sidebar-collapse-all');
   if (collapseBtn) collapseBtn.disabled = !!query || workspace.expanded.length === 0;
+  const exportBtn = $('sidebar-export-btn');
+  if (exportBtn) exportBtn.disabled = workspace.nodes.length === 0;
 
   if (!workspace.nodes.length) {
     const empty = document.createElement('div');
@@ -687,6 +710,7 @@ function renderFileTree() {
           makeActionButton(ICON_NEW_FILE, `New file in ${node.name}`, () => promptNewFile(node.id)),
           makeActionButton(ICON_NEW_FOLDER, `New subfolder in ${node.name}`, () => promptNewFolder(node.id)),
           makeActionButton(ICON_OPEN_FOLDER, `Open all files in ${node.name}`, () => openFolderFiles(node.id)),
+          makeActionButton(ICON_DOWNLOAD, `Download ${node.name} as .zip`, () => exportFolderAsZip(node.id)),
           makeActionButton(ICON_RENAME, `Rename ${node.name}`, () => promptRenameNode(node.id)),
           makeActionButton(ICON_DELETE, `Delete ${node.name}`, () => promptDeleteNode(node.id), 'danger'),
         );
@@ -698,23 +722,40 @@ function renderFileTree() {
           renderFileTree();
         };
 
-        // Allow dropping files or folders onto this folder row.
+        // Allow dropping internal nodes or external files/folders/zips onto this folder row.
         row.addEventListener('dragover', (e) => {
-          if (!draggedNodeId || draggedNodeId === node.id) return;
-          const dragged = getNodeById(workspace, draggedNodeId);
-          if (!dragged) return;
-          if (dragged.type === 'folder' && isDescendant(workspace, node.id, dragged.id)) return;
+          const isExternal = !draggedNodeId && hasExternalFiles(e.dataTransfer);
+          if (!draggedNodeId && !isExternal) return;
+          if (draggedNodeId) {
+            if (draggedNodeId === node.id) return;
+            const dragged = getNodeById(workspace, draggedNodeId);
+            if (!dragged) return;
+            if (dragged.type === 'folder' && isDescendant(workspace, node.id, dragged.id)) return;
+            e.dataTransfer.dropEffect = 'move';
+          } else {
+            e.dataTransfer.dropEffect = 'copy';
+          }
           e.preventDefault();
           e.stopPropagation();
-          e.dataTransfer.dropEffect = 'move';
           row.classList.add('drag-over');
         });
         row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
-        row.addEventListener('drop', (e) => {
+        row.addEventListener('drop', async (e) => {
+          const isExternal = !draggedNodeId && hasExternalFiles(e.dataTransfer);
+          if (!draggedNodeId && !isExternal) return;
           e.preventDefault();
           e.stopPropagation();
           row.classList.remove('drag-over');
-          if (!draggedNodeId) return;
+          fileTreeEl.classList.remove('drag-over-root');
+          if (isExternal) {
+            try {
+              const payload = await readDataTransferForImport(e.dataTransfer);
+              await runImport(payload, node.id);
+            } catch (err) {
+              setStatus('Import failed: ' + ((err && err.message) || err), 'error');
+            }
+            return;
+          }
           try {
             moveNode(workspace, draggedNodeId, node.id);
             syncOpenTabsFromWorkspace();
@@ -789,6 +830,10 @@ function renderFileTree() {
   renderBranch(null, 0);
 }
 
+function hasExternalFiles(dt) {
+  return !!(dt && dt.types && Array.from(dt.types).includes('Files'));
+}
+
 const fileTreeEl = $('file-tree');
 fileTreeEl.addEventListener('click', (e) => {
   if (e.target === fileTreeEl) {
@@ -797,18 +842,29 @@ fileTreeEl.addEventListener('click', (e) => {
   }
 });
 fileTreeEl.addEventListener('dragover', (e) => {
-  if (!draggedNodeId) return;
+  const isExternal = !draggedNodeId && hasExternalFiles(e.dataTransfer);
+  if (!draggedNodeId && !isExternal) return;
   e.preventDefault();
-  e.dataTransfer.dropEffect = 'move';
+  e.dataTransfer.dropEffect = isExternal ? 'copy' : 'move';
   fileTreeEl.classList.add('drag-over-root');
 });
 fileTreeEl.addEventListener('dragleave', (e) => {
   if (e.target === fileTreeEl) fileTreeEl.classList.remove('drag-over-root');
 });
-fileTreeEl.addEventListener('drop', (e) => {
+fileTreeEl.addEventListener('drop', async (e) => {
+  const isExternal = !draggedNodeId && hasExternalFiles(e.dataTransfer);
+  if (!draggedNodeId && !isExternal) return;
   e.preventDefault();
   fileTreeEl.classList.remove('drag-over-root');
-  if (!draggedNodeId) return;
+  if (isExternal) {
+    try {
+      const payload = await readDataTransferForImport(e.dataTransfer);
+      await runImport(payload, null);
+    } catch (err) {
+      setStatus('Import failed: ' + ((err && err.message) || err), 'error');
+    }
+    return;
+  }
   try {
     moveNode(workspace, draggedNodeId, null);
     syncOpenTabsFromWorkspace();
@@ -818,6 +874,315 @@ fileTreeEl.addEventListener('drop', (e) => {
     setStatus((err && err.message) || String(err), 'error');
   }
   draggedNodeId = null;
+});
+
+/* ---------------- import & export ---------------- */
+function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const importBtn = $('sidebar-import-btn');
+const importMenu = $('import-menu');
+const exportBtn = $('sidebar-export-btn');
+const exportMenu = $('export-menu');
+
+function closeAllMenus() {
+  if (importMenu) importMenu.hidden = true;
+  if (exportMenu) exportMenu.hidden = true;
+  if (importBtn) importBtn.setAttribute('aria-expanded', 'false');
+  if (exportBtn) exportBtn.setAttribute('aria-expanded', 'false');
+}
+
+function toggleMenu(btn, menu) {
+  const opening = menu.hidden;
+  closeAllMenus();
+  if (opening) {
+    hideTooltip();
+    menu.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+  }
+}
+
+importBtn.onclick = (e) => { e.stopPropagation(); toggleMenu(importBtn, importMenu); };
+exportBtn.onclick = (e) => { e.stopPropagation(); toggleMenu(exportBtn, exportMenu); };
+document.addEventListener('click', (e) => {
+  if (!(e.target instanceof Element)) return;
+  if (!e.target.closest('.menu-anchor')) closeAllMenus();
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeAllMenus(); });
+
+function exportAllAsZip() {
+  closeAllMenus();
+  flushAutoSave();
+  if (!workspace.nodes.length) {
+    setStatus('No saved files to export.', 'error');
+    return;
+  }
+  const entries = collectExportEntries(workspace, null);
+  triggerBlobDownload(createZipBlob(entries), 'simplecpp-workspace.zip');
+  setStatus(`Exported all saved files (${entries.length} item${entries.length === 1 ? '' : 's'}) as .zip.`);
+}
+
+function exportFolderAsZip(folderId) {
+  closeAllMenus();
+  flushAutoSave();
+  const folder = getNodeById(workspace, folderId);
+  if (!folder || folder.type !== 'folder') return;
+  const parentPath = folder.parentId ? getNodePath(workspace, folder.parentId) : '';
+  const entries = collectExportEntries(workspace, [folderId], { stripPrefix: parentPath });
+  const zipName = `${folder.name.replace(/[\\/:*?"<>|]+/g, '_') || 'folder'}.zip`;
+  triggerBlobDownload(createZipBlob(entries), zipName);
+  setStatus(`Exported ${zipName}.`);
+}
+
+function promptExportSelected() {
+  closeAllMenus();
+  flushAutoSave();
+  if (!workspace.nodes.length) {
+    setStatus('No saved files to export.', 'error');
+    return;
+  }
+  openModal({
+    title: 'Select files & folders to export',
+    submitLabel: 'Download',
+    build(body) {
+      const bar = document.createElement('div');
+      bar.className = 'export-picker-bar';
+      const countEl = document.createElement('span');
+      const links = document.createElement('div');
+      links.className = 'export-picker-links';
+      const btnAll = document.createElement('button');
+      btnAll.type = 'button';
+      btnAll.textContent = 'Select all';
+      const btnNone = document.createElement('button');
+      btnNone.type = 'button';
+      btnNone.textContent = 'Clear';
+      links.append(btnAll, btnNone);
+      bar.append(countEl, links);
+      body.appendChild(bar);
+
+      const list = document.createElement('div');
+      list.className = 'export-tree-list';
+      const checkboxes = new Map();
+
+      function updateCount() {
+        let n = 0;
+        for (const cb of checkboxes.values()) if (cb.checked) n += 1;
+        countEl.textContent = `${n} selected`;
+      }
+
+      function walk(parentId, depth) {
+        for (const node of getChildren(workspace, parentId)) {
+          const label = document.createElement('label');
+          label.className = 'export-tree-row';
+          label.style.setProperty('--depth', String(depth));
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.checked = true;
+          cb.dataset.id = node.id;
+          cb.addEventListener('change', () => {
+            cb.indeterminate = false;
+            if (node.type === 'folder') {
+              for (const descId of getDescendantIds(workspace, node.id)) {
+                const childCb = checkboxes.get(descId);
+                if (childCb) { childCb.checked = cb.checked; childCb.indeterminate = false; }
+              }
+            }
+            // Keep ancestor folder checkboxes in sync when a descendant changes.
+            let parentId = node.parentId;
+            while (parentId) {
+              const parentCb = checkboxes.get(parentId);
+              if (parentCb) {
+                const children = getChildren(workspace, parentId);
+                const checkedCount = children.filter(c => checkboxes.get(c.id)?.checked).length;
+                const indetCount = children.filter(c => checkboxes.get(c.id)?.indeterminate).length;
+                parentCb.checked = children.length > 0 && checkedCount === children.length;
+                parentCb.indeterminate = !parentCb.checked && (checkedCount > 0 || indetCount > 0);
+              }
+              parentId = getNodeById(workspace, parentId)?.parentId ?? null;
+            }
+            updateCount();
+          });
+          checkboxes.set(node.id, cb);
+
+          const icon = document.createElement('span');
+          icon.className = 'tree-icon ' + (node.type === 'folder' ? 'folder' : (isHeaderFile(node.name) ? 'header' : 'cpp'));
+          icon.innerHTML = node.type === 'folder' ? ICON_FOLDER : ICON_FILE;
+
+          const text = document.createElement('span');
+          text.textContent = node.name;
+          label.append(cb, icon, text);
+          list.appendChild(label);
+          if (node.type === 'folder') walk(node.id, depth + 1);
+        }
+      }
+      walk(null, 0);
+      updateCount();
+
+      btnAll.onclick = () => { for (const cb of checkboxes.values()) { cb.checked = true; cb.indeterminate = false; } updateCount(); };
+      btnNone.onclick = () => { for (const cb of checkboxes.values()) { cb.checked = false; cb.indeterminate = false; } updateCount(); };
+      body.appendChild(list);
+      return { checkboxes };
+    },
+    onSubmit({ checkboxes }) {
+      const selectedIds = [];
+      for (const [id, cb] of checkboxes.entries()) {
+        if (cb.checked) selectedIds.push(id);
+      }
+      if (!selectedIds.length) throw new Error('Select at least one file or folder.');
+      if (selectedIds.length === 1) {
+        const only = getNodeById(workspace, selectedIds[0]);
+        if (only && only.type === 'file') {
+          triggerBlobDownload(new Blob([only.content], { type: 'text/plain;charset=utf-8' }), only.name);
+          setStatus(`Downloaded ${only.name}.`);
+          return;
+        }
+        if (only && only.type === 'folder') {
+          exportFolderAsZip(only.id);
+          return;
+        }
+      }
+      const entries = collectExportEntries(workspace, selectedIds);
+      triggerBlobDownload(createZipBlob(entries), 'simplecpp-export.zip');
+      setStatus(`Exported simplecpp-export.zip (${entries.length} item${entries.length === 1 ? '' : 's'}).`);
+    },
+  });
+}
+
+function promptImportConflict(conflicts) {
+  return new Promise((resolve) => {
+    openModal({
+      title: conflicts.length === 1 ? 'File already exists' : `${conflicts.length} files already exist`,
+      submitLabel: 'Continue',
+      build(body) {
+        const msg = document.createElement('p');
+        msg.className = 'ws-modal-msg';
+        msg.textContent = conflicts.length === 1
+          ? `"${conflicts[0]}" already exists. Choose whether to overwrite it or create a copy:`
+          : 'The following items already exist. Choose whether to overwrite them or create copies:';
+        body.appendChild(msg);
+
+        if (conflicts.length > 1) {
+          const ul = document.createElement('ul');
+          ul.className = 'conflict-list';
+          for (const path of conflicts.slice(0, 40)) {
+            const li = document.createElement('li');
+            li.textContent = path;
+            ul.appendChild(li);
+          }
+          if (conflicts.length > 40) {
+            const li = document.createElement('li');
+            li.textContent = `…and ${conflicts.length - 40} more`;
+            ul.appendChild(li);
+          }
+          body.appendChild(ul);
+        }
+
+        const group = document.createElement('div');
+        group.className = 'ws-radio-group';
+
+        const copyLabel = document.createElement('label');
+        copyLabel.className = 'ws-radio';
+        const copyRadio = document.createElement('input');
+        copyRadio.type = 'radio';
+        copyRadio.name = 'conflict-mode';
+        copyRadio.value = 'copy';
+        copyRadio.id = 'ws-conflict-copy';
+        copyRadio.checked = true;
+        copyLabel.append(copyRadio, document.createTextNode('Create copy (e.g. file (2).cpp)'));
+
+        const overLabel = document.createElement('label');
+        overLabel.className = 'ws-radio';
+        const overRadio = document.createElement('input');
+        overRadio.type = 'radio';
+        overRadio.name = 'conflict-mode';
+        overRadio.value = 'overwrite';
+        overRadio.id = 'ws-conflict-overwrite';
+        overLabel.append(overRadio, document.createTextNode(conflicts.length === 1 ? 'Overwrite existing file' : 'Overwrite existing files'));
+
+        group.append(copyLabel, overLabel);
+        body.appendChild(group);
+        return { copyRadio, overRadio, focus: copyRadio };
+      },
+      onSubmit({ overRadio }) {
+        resolve(overRadio.checked ? 'overwrite' : 'copy');
+      },
+      onCancel() {
+        resolve(null);
+      },
+    });
+  });
+}
+
+async function runImport({ files: incomingFiles, folders: incomingFolders, skipped }, targetFolderId) {
+  if (!incomingFiles.length && !incomingFolders.length) {
+    const suffix = skipped ? ` (skipped ${skipped} unsupported file${skipped === 1 ? '' : 's'})` : '';
+    setStatus(`No supported files to import${suffix}.`, skipped ? 'error' : '');
+    return;
+  }
+  flushAutoSave();
+  const conflicts = findImportConflicts(workspace, targetFolderId, incomingFiles);
+  let conflictMode = 'copy';
+  if (conflicts.length) {
+    conflictMode = await promptImportConflict(conflicts);
+    if (!conflictMode) {
+      setStatus('Import cancelled.');
+      return;
+    }
+  }
+  const res = importEntries(workspace, targetFolderId, incomingFiles, incomingFolders, conflictMode);
+  syncOpenTabsFromWorkspace({ syncContent: true });
+  renderFileTree();
+  if (res.importedNodes.length === 1 && !incomingFolders.length) {
+    openWorkspaceFile(res.importedNodes[0].id, { append: false });
+  }
+  const total = res.created + res.overwritten;
+  const parts = [];
+  if (total) parts.push(`${total} file${total === 1 ? '' : 's'}`);
+  if (res.foldersCreated) parts.push(`${res.foldersCreated} folder${res.foldersCreated === 1 ? '' : 's'}`);
+  const notes = [];
+  if (res.overwritten) notes.push(`${res.overwritten} overwritten`);
+  if (skipped) notes.push(`${skipped} skipped`);
+  const summary = parts.length ? parts.join(', ') : 'nothing';
+  setStatus(`Imported ${summary}${notes.length ? ` (${notes.join(', ')})` : ''}.`);
+}
+
+$('import-files-item').onclick = () => { closeAllMenus(); $('import-files-input').click(); };
+$('import-folder-item').onclick = () => { closeAllMenus(); $('import-folder-input').click(); };
+$('export-all-item').onclick = exportAllAsZip;
+$('export-select-item').onclick = promptExportSelected;
+
+$('import-files-input').addEventListener('change', async (e) => {
+  const list = e.target.files;
+  if (!list || !list.length) return;
+  try {
+    const payload = await readFileListForImport(list, { fromDirectory: false });
+    await runImport(payload, selectedFolderId);
+  } catch (err) {
+    setStatus('Import failed: ' + ((err && err.message) || err), 'error');
+  } finally {
+    e.target.value = '';
+  }
+});
+
+$('import-folder-input').addEventListener('change', async (e) => {
+  const list = e.target.files;
+  if (!list || !list.length) return;
+  try {
+    const payload = await readFileListForImport(list, { fromDirectory: true });
+    await runImport(payload, selectedFolderId);
+  } catch (err) {
+    setStatus('Import failed: ' + ((err && err.message) || err), 'error');
+  } finally {
+    e.target.value = '';
+  }
 });
 
 $('sidebar-new-file').onclick = () => promptNewFile(selectedFolderId);
@@ -1181,16 +1546,9 @@ $('format').onclick = formatActiveFile;
 function downloadActiveFile() {
   files[active].content = view.state.doc.toString();
   const name = files[active].name;
-  const url = URL.createObjectURL(new Blob([files[active].content], {
+  triggerBlobDownload(new Blob([files[active].content], {
     type: 'text/plain;charset=utf-8',
-  }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }), name);
   setStatus(`Downloaded ${name}.`);
 }
 $('download').onclick = downloadActiveFile;
