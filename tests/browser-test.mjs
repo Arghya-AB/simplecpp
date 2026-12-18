@@ -865,12 +865,13 @@ console.log('\nEditor upgrades & preferences');
 await selectExample('Blank');
 await page.locator('#editor .cm-content').click();
 await page.keyboard.type('initCa');
-await page.waitForSelector('.cm-tooltip-autocomplete', { timeout: 5000 });
-const acText = await page.locator('.cm-tooltip-autocomplete').textContent();
-check('simplecpp autocomplete shows initCanvas with signature',
-  /initCanvas/.test(acText || '') && /title/.test(acText || ''),
-  (acText || '').slice(0, 120));
-await page.keyboard.press('Escape');
+await page.waitForTimeout(250);
+check('autocomplete does not pop up while typing',
+  (await page.locator('.cm-tooltip-autocomplete').count()) === 0);
+await page.keyboard.press('Control+Space');
+await page.waitForTimeout(150);
+check('autocomplete stays disabled on Ctrl+Space',
+  (await page.locator('.cm-tooltip-autocomplete').count()) === 0);
 
 await page.keyboard.press('ControlOrMeta+A');
 await page.keyboard.insertText('line1\n    abcd');

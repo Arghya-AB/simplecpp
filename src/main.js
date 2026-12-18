@@ -1,14 +1,14 @@
 import { EditorView, basicSetup } from 'codemirror';
 import { Compartment } from '@codemirror/state';
 import { indentLess, indentMore } from '@codemirror/commands';
-import { indentUnit } from '@codemirror/language';
-import { acceptCompletion, nextSnippetField, prevSnippetField } from '@codemirror/autocomplete';
+import { indentUnit, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { autocompletion } from '@codemirror/autocomplete';
 import { openSearchPanel, closeSearchPanel, searchPanelOpen } from '@codemirror/search';
 import { keymap } from '@codemirror/view';
-import { cpp, cppLanguage } from '@codemirror/lang-cpp';
-import { oneDark } from '@codemirror/theme-one-dark';
+import { cpp } from '@codemirror/lang-cpp';
+import { tags as t } from '@lezer/highlight';
 import './styles.css';
-import { simplecppCompletionSource, editorIndentGuides } from './completions.js';
+import { editorIndentGuides } from './completions.js';
 import { defaultFiles, EXAMPLES } from './examples.js';
 import {
   loadWorkspace, getNodeById, getNodePath, getChildren, getAllFolders,
@@ -71,15 +71,47 @@ if (prefs.theme === 'light') document.documentElement.dataset.theme = 'light';
 else delete document.documentElement.dataset.theme;
 document.documentElement.style.setProperty('--editor-font-size', `${prefs.fontSize}px`);
 
+const darkHighlightStyle = HighlightStyle.define([
+  { tag: [t.comment, t.lineComment, t.blockComment], color: '#6a9955', fontStyle: 'italic' },
+  { tag: [t.controlKeyword, t.moduleKeyword, t.processingInstruction, t.meta], color: '#c586c0' },
+  { tag: [t.keyword, t.operatorKeyword, t.definitionKeyword, t.modifier], color: '#569cd6' },
+  { tag: [t.typeName, t.standard(t.typeName), t.className, t.namespace], color: '#4ec9b0' },
+  { tag: [t.function(t.variableName), t.function(t.propertyName), t.function(t.definition(t.variableName))], color: '#dcdcaa' },
+  { tag: [t.variableName, t.definition(t.variableName), t.propertyName, t.definition(t.propertyName)], color: '#d4d4d4' },
+  { tag: [t.string, t.special(t.string), t.character], color: '#ce9178' },
+  { tag: [t.number, t.integer, t.float], color: '#b5cea8' },
+  { tag: [t.bool, t.null, t.atom], color: '#569cd6' },
+  { tag: [t.operator, t.punctuation, t.bracket, t.separator], color: '#d4d4d4' },
+  { tag: [t.invalid], color: '#f48771', textDecoration: 'underline wavy' },
+]);
+
+const darkEditorTheme = [
+  EditorView.theme({
+    '&': { backgroundColor: '#181c24', color: '#d4d4d4' },
+    '.cm-content': { caretColor: '#ffffff' },
+    '.cm-gutters': { backgroundColor: '#151921', color: '#6e7681', borderRight: '1px solid #303846' },
+    '.cm-activeLineGutter': { backgroundColor: 'rgba(255, 255, 255, 0.06)', color: '#c9d1d9' },
+    '.cm-activeLine': { backgroundColor: 'rgba(255, 255, 255, 0.04)' },
+    '&.cm-focused .cm-cursor': { borderLeft: '2px solid #ffffff' },
+    '&.cm-focused .cm-selectionBackground, ::selection': { backgroundColor: '#264f78' },
+    '.cm-selectionBackground': { backgroundColor: 'rgba(38, 79, 120, 0.55)' },
+    '.cm-panels': { backgroundColor: '#1b2029', color: '#d8dee9', borderColor: '#303846' },
+    '.cm-textfield': { backgroundColor: '#13161c', color: '#d8dee9', borderColor: '#303846' },
+    '.cm-button': { backgroundImage: 'none', backgroundColor: '#232a35', color: '#d8dee9', borderColor: '#303846' },
+    '.cm-searchMatch': { backgroundColor: 'rgba(227, 179, 65, 0.25)', outline: '1px solid rgba(227, 179, 65, 0.5)' },
+    '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'rgba(108, 182, 255, 0.3)' },
+  }, { dark: true }),
+  syntaxHighlighting(darkHighlightStyle),
+];
+
 const lightEditorTheme = EditorView.theme({
   '&': { backgroundColor: '#ffffff', color: '#1f2328' },
+  '.cm-content': { caretColor: '#1f2328' },
   '.cm-gutters': { backgroundColor: '#f6f8fa', color: '#59636e', borderRight: '1px solid #d0d7de' },
   '.cm-activeLineGutter': { backgroundColor: '#eaeef2' },
   '.cm-activeLine': { backgroundColor: 'rgba(234, 238, 242, 0.55)' },
-  '&.cm-focused .cm-cursor': { borderLeftColor: '#0969da' },
+  '&.cm-focused .cm-cursor': { borderLeft: '2px solid #1f2328' },
   '&.cm-focused .cm-selectionBackground, ::selection': { backgroundColor: '#b6e3ff' },
-  '.cm-tooltip': { backgroundColor: '#ffffff', color: '#1f2328', borderColor: '#d0d7de' },
-  '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: '#0969da', color: '#ffffff' },
   '.cm-panels': { backgroundColor: '#f6f8fa', color: '#1f2328', borderColor: '#d0d7de' },
   '.cm-textfield': { backgroundColor: '#ffffff', color: '#1f2328', borderColor: '#d0d7de' },
   '.cm-button': { backgroundImage: 'none', backgroundColor: '#eaeef2', color: '#1f2328', borderColor: '#d0d7de' },
@@ -95,19 +127,17 @@ const insertFourSpaces = (view) => {
   view.dispatch(view.state.replaceSelection('    '));
   return true;
 };
-const handleTab = (view) => nextSnippetField(view) || acceptCompletion(view) || insertFourSpaces(view);
-const handleShiftTab = (view) => prevSnippetField(view) || indentLess(view);
 
 const view = new EditorView({
   doc: files[active].content,
   extensions: [
-    keymap.of([{ key: 'Tab', run: handleTab, shift: handleShiftTab }]),
+    keymap.of([{ key: 'Tab', run: insertFourSpaces, shift: indentLess }]),
     basicSetup,
+    autocompletion({ activateOnTyping: false, override: [] }),
     cpp(),
-    cppLanguage.data.of({ autocomplete: simplecppCompletionSource }),
     indentUnit.of('    '),
     editorIndentGuides,
-    themeCompartment.of(prefs.theme === 'light' ? lightEditorTheme : oneDark),
+    themeCompartment.of(prefs.theme === 'light' ? lightEditorTheme : darkEditorTheme),
     wrapCompartment.of(prefs.wordWrap ? EditorView.lineWrapping : []),
     EditorView.updateListener.of(u => {
       if (u.docChanged && !syncingEditor && files[active]) {
@@ -2411,7 +2441,7 @@ function setTheme(theme) {
   prefs.theme = theme === 'light' ? 'light' : 'dark';
   if (prefs.theme === 'light') document.documentElement.dataset.theme = 'light';
   else delete document.documentElement.dataset.theme;
-  view.dispatch({ effects: themeCompartment.reconfigure(prefs.theme === 'light' ? lightEditorTheme : oneDark) });
+  view.dispatch({ effects: themeCompartment.reconfigure(prefs.theme === 'light' ? lightEditorTheme : darkEditorTheme) });
   syncThemeButton();
   savePrefs();
 }
