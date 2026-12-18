@@ -379,6 +379,18 @@ check('double-click resets panel sizes',
   Math.abs(graphicsReset.height - graphicsBefore.height) < 3,
   `${editorReset.width}/${graphicsReset.height}`);
 
+const termInputBefore = await page.locator('.term-input-row').boundingBox();
+await dragHandle('#term-splitter', 0, -60);
+const termInputAfter = await page.locator('.term-input-row').boundingBox();
+check('terminal splitter resizes input area vertically',
+  termInputAfter.height > termInputBefore.height + 40,
+  `${termInputBefore.height} -> ${termInputAfter.height}`);
+await page.dblclick('#term-splitter');
+const termInputReset = await page.locator('.term-input-row').boundingBox();
+check('double-clicking terminal splitter resets input height',
+  Math.abs(termInputReset.height - termInputBefore.height) < 3,
+  `${termInputReset.height}`);
+
 /* 16. Tab inserts four spaces without moving focus out of the editor. */
 console.log('\nEditor tab key');
 await page.locator('#editor .cm-content').click();

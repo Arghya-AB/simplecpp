@@ -256,6 +256,8 @@ function syncEditorActionStates() {
   if (runBtn) runBtn.disabled = running || !hasFile;
   const runAllBtn = $('run-all');
   if (runAllBtn) runAllBtn.disabled = running || !hasFile;
+  const termPanel = $('terminal');
+  if (termPanel) termPanel.classList.toggle('is-running', running);
 }
 
 function renderTabs() {
@@ -1972,16 +1974,86 @@ function installSidebarSplitter(handle, container, minWidth, maxWidth, defaultWi
   return { refresh: () => setWidth(currentWidth()) };
 }
 
+function installTermInputSplitter(handle, container, minInput, minLog) {
+  let manualHeight = null;
+
+  function applyHeight(px) {
+    const usable = container.clientHeight - handle.offsetHeight;
+    if (usable <= 0) return;
+    const maxInput = Math.max(minInput, usable - minLog);
+    const clamped = Math.max(minInput, Math.min(maxInput, Math.round(px)));
+    manualHeight = clamped;
+    container.classList.add('manual-input-height');
+    container.style.setProperty('--term-input-height', `${clamped}px`);
+    const input = $('term-input');
+    if (input) input.style.height = '';
+    handle.setAttribute('aria-valuemax', String(Math.round(maxInput)));
+    handle.setAttribute('aria-valuenow', String(clamped));
+  }
+
+  function resetHeight() {
+    manualHeight = null;
+    container.classList.remove('manual-input-height');
+    container.style.removeProperty('--term-input-height');
+    handle.setAttribute('aria-valuenow', String(minInput));
+    if (typeof resizeTermInput === 'function') resizeTermInput();
+  }
+
+  handle.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const previousCursor = document.body.style.cursor;
+    const previousUserSelect = document.body.style.userSelect;
+    handle.classList.add('dragging');
+    document.body.classList.add('resizing');
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+    const move = (e) => {
+      const rect = container.getBoundingClientRect();
+      applyHeight(rect.bottom - e.clientY - handle.offsetHeight / 2);
+    };
+    const end = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      handle.classList.remove('dragging');
+      document.body.classList.remove('resizing');
+      document.body.style.cursor = previousCursor;
+      document.body.style.userSelect = previousUserSelect;
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  });
+
+  handle.addEventListener('keydown', (event) => {
+    const step = event.shiftKey ? 40 : 12;
+    const current = manualHeight ?? (container.querySelector('.term-input-row')?.offsetHeight || minInput);
+    if (event.key === 'Home') { event.preventDefault(); resetHeight(); return; }
+    if (event.key === 'ArrowUp') { event.preventDefault(); applyHeight(current + step); return; }
+    if (event.key === 'ArrowDown') { event.preventDefault(); applyHeight(current - step); }
+  });
+
+  handle.addEventListener('dblclick', (event) => {
+    event.preventDefault();
+    resetHeight();
+  });
+
+  return { refresh: () => { if (manualHeight !== null) applyHeight(manualHeight); } };
+}
+
 const mainSplitter = installSplitter($('main-splitter'), $('workspace-area'),
   '--editor-width', 'x', 260, 260, 0.5, () => view.requestMeasure());
 const sidebarSplitter = installSidebarSplitter($('sidebar-splitter'), $('app').querySelector('main'),
   160, 460, 230, () => { mainSplitter.refresh(); view.requestMeasure(); });
+const termSplitter = installTermInputSplitter($('term-splitter'), $('terminal'), 40, 56);
 const outputSplitter = installSplitter($('output-splitter'), $('output-pane'),
-  '--graphics-height', 'y', 140, 120, 0.55);
+  '--graphics-height', 'y', 140, 120, 0.55, () => termSplitter.refresh());
 window.addEventListener('resize', () => {
   sidebarSplitter.refresh();
   mainSplitter.refresh();
   outputSplitter.refresh();
+  termSplitter.refresh();
 });
 
 /* ---------------- formatter ---------------- */
@@ -2037,6 +2109,7 @@ const termInput = $('term-input');
 let pointerOverCanvas = false;
 
 function resizeTermInput() {
+  if (panels.terminal.classList.contains('manual-input-height')) return;
   termInput.style.height = 'auto';
   termInput.style.height = Math.min(termInput.scrollHeight, 140) + 'px';
 }
@@ -2530,6 +2603,9 @@ function sendStdin() {
   resizeTermInput();
 }
 $('term-send').onclick = sendStdin;
+termLog.addEventListener('click', () => {
+  if (!window.getSelection || !window.getSelection().toString()) termInput.focus();
+});
 termInput.addEventListener('input', resizeTermInput);
 // A pasted test case can contain newlines; the textarea keeps them verbatim.
 termInput.addEventListener('paste', () => requestAnimationFrame(resizeTermInput));

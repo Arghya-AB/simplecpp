@@ -205,10 +205,16 @@
               <div class="panels">
                 <div id="terminal" class="panel terminal-panel active">
                   <div id="term-log" class="term-log"></div>
+                  <div id="term-splitter" class="splitter splitter-horizontal" role="separator"
+                       aria-orientation="horizontal" aria-label="Resize terminal output and input"
+                       aria-valuemin="40" aria-valuemax="400" aria-valuenow="42" tabindex="0"
+                       title="Drag to resize input area (double-click to reset)"></div>
                   <div class="term-input-row">
-                    <span class="term-prompt">›</span>
-                    <textarea id="term-input" rows="1" placeholder="Shift+Enter for newline" autocomplete="off" spellcheck="false"></textarea>
-                    <button id="term-send" class="icon" title="Send input">↵</button>
+                    <span class="term-input-label" id="term-input-label">Input</span>
+                    <span class="term-prompt" aria-hidden="true">›</span>
+                    <textarea id="term-input" rows="1" placeholder="Type or paste input here, then press Enter…" aria-labelledby="term-input-label" autocomplete="off" spellcheck="false"></textarea>
+                    <span class="term-input-hint">Shift+Enter for newline</span>
+                    <button id="term-send" class="icon" title="Send input (Enter)" aria-label="Send input">↵</button>
                   </div>
                 </div>
                 <pre id="errors" class="panel"></pre>
