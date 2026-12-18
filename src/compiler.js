@@ -80,6 +80,52 @@ function stripAnsi(s) {
   return s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
 }
 
+function formatNameList(names) {
+  if (names.length <= 1) return names[0] || '';
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
+}
+
+function stripCommentsAndStrings(code) {
+  return code
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/\/\/.*$/gm, ' ')
+    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/'(?:\\.|[^'\\])*'/g, "''");
+}
+
+function formatLinkerError(rawErr, sources, allFiles) {
+  let clean = stripAnsi(rawErr).trim();
+  if (!clean) return 'Linking failed.';
+
+  // Check for duplicate main() before rewriting object filenames.
+  if (/duplicate symbol:\s*(?:__original_main|main)\b/.test(clean)) {
+    const contentByName = new Map(allFiles.map(f => [f.name.replace(/^\/+/, ''), f.content]));
+    const mainFiles = sources.filter(name =>
+      /\b(?:int\s+main\s*\(|main_program\b)/.test(stripCommentsAndStrings(contentByName.get(name) || '')),
+    );
+    const matched = mainFiles.length >= 2 ? mainFiles : [];
+    if (!matched.length) {
+      const seen = new Set();
+      for (const m of clean.matchAll(/defined in \/tmp\/tu(\d+)\.o/g)) {
+        const idx = Number(m[1]);
+        if (sources[idx] && !seen.has(sources[idx])) {
+          seen.add(sources[idx]);
+          matched.push(sources[idx]);
+        }
+      }
+    }
+    const displayNames = (matched.length ? matched : sources.slice(0, 2)).map(n => n.split('/').pop());
+    return `More than one open file has main(): ${formatNameList(displayNames)}.\n` +
+      'A C++ program can only have one main(). Close the extra tab and run again.';
+  }
+
+  // Replace internal /tmp/tuN.o object paths with the real source filenames.
+  clean = clean.replace(/\/tmp\/tu(\d+)\.o\b/g, (full, idxStr) => sources[Number(idxStr)] || full);
+  clean = clean.replace(/\b__original_main\b/g, 'main');
+  return clean;
+}
+
 export async function compileProject(files, onStatus = () => {}, options = {}) {
   const quality = !!options.quality;
   const sanitize = !!options.sanitize;
@@ -145,7 +191,7 @@ export async function compileProject(files, onStatus = () => {}, options = {}) {
   for (const obj of objects) lld.FS.writeFile(obj.name, obj.bytes);
   const lrc = lld.callMain(LINK_ARGS(objects.map(o => o.name)));
   if (lrc !== 0) {
-    return { module: null, error: stripAnsi(lldErr).trim() || 'Linking failed.' };
+    return { module: null, error: formatLinkerError(lldErr, sources, files) };
   }
 
   onStatus('Preparing WebAssembly module…');

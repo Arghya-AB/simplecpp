@@ -50,12 +50,16 @@ built-in starter examples.
   copy under a new name or folder without modifying the original, or choose
   **Duplicate** from a file's `⋯` (or right-click) menu in the sidebar.
 - Single-click any file in the sidebar to close the currently open file(s) and
-  load it for editing, compiling, and running. Double-click a file to open it in
-  a new tab alongside open files (if it is already open, nothing changes). You
-  can close any tab—including the last open tab—using its `×` button. Headers in
-  the same folder or workspace remain available to `#include "..."`. To compile
-  all files in a folder together, open the folder's `⋯` (or right-click) menu
-  and choose **Open all files in tabs**.
+  load it. Double-click a file to open it in a new tab alongside open files (if
+  it is already open, nothing changes). You can close any tab—including the last
+  open tab—using its `×` button. Headers in the same folder or workspace remain
+  available to `#include "..."`.
+- **Run** compiles and runs only the **current opened `.cpp` file** (so you can
+  keep other files open for reference without `main()` conflicts). **Run all**
+  compiles and links **all opened files** together (for multi-file programs like
+  **Multiple files** or **Fractals**). If a function is missing or two open tabs
+  both define `main()`, the **Errors** tab explains which files are involved in
+  plain language.
 - Drag and drop (or use the row actions) to move, rename, or delete items, and
   use the filter box or **Collapse all folders** button to navigate large
   collections.

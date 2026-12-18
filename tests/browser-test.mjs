@@ -83,7 +83,7 @@ check('graphics rendered', welcomeInk > 2000, welcomeInk + ' non-white pixels');
 /* 2. Multi-file project with a user header. */
 console.log('\nMultiple files');
 await page.selectOption('#example-select', 'Multiple files');
-await page.click('#run');
+await page.click('#run-all');
 await waitFinished();
 check('multi-file output', /flower\(\) returned 16/.test(await stdout()));
 check('multi-file compiles', !(await errors()).trim(), (await errors()).slice(0, 160));
@@ -104,7 +104,7 @@ const fractalTabs = await page.locator('#file-tabs .tab').allTextContents();
 check('fractal source files are loaded',
   fractalTabs.some(t => /fractals\.h/.test(t)) && fractalTabs.some(t => /fractals\.cpp/.test(t)),
   JSON.stringify(fractalTabs));
-await page.click('#run');
+await page.click('#run-all');
 await page.waitForFunction(() => /Choose the fractal/.test(document.getElementById('term-log').textContent),
   null, { timeout: 90000 });
 check('fractal menu is shown', /Fractals available/.test(await stdout()) && /Hilbert Curve/.test(await stdout()));
@@ -561,7 +561,7 @@ check('opening saved folder restores all tabs',
   restoredTabs.some(t => /shapes\.h/.test(t)) &&
   restoredTabs.some(t => /shapes\.cpp/.test(t)),
   JSON.stringify(restoredTabs));
-await page.click('#run');
+await page.click('#run-all');
 await waitFinished();
 check('restored saved folder compiles and runs',
   /saved multi/.test(await stdout()) && !(await errors()).trim(),
@@ -963,6 +963,57 @@ check('clicking a file from empty state re-opens editor and enables Run',
   (await page.locator('#file-tabs .tab').count()) === 1 &&
   !(await page.locator('#editor-empty').isVisible()) &&
   await page.locator('#run').isEnabled());
+
+/* 25. Run vs Run all buttons & friendly linker errors. */
+console.log('\nRun & Run all buttons & friendly linker errors');
+await openSidebarFile('welcome_lab.cpp');
+await page.locator('.tree-row[data-path="Mixed/good.cpp"]').dblclick();
+await waitFor(/Opened Mixed\/good\.cpp/);
+
+await page.locator('#run').hover();
+await page.waitForTimeout(220);
+check('Run tooltip matches requested wording',
+  (await page.locator('#app-tooltip').textContent()) === 'Run the current opened file',
+  await page.locator('#app-tooltip').textContent());
+await page.locator('#run-all').hover();
+await page.waitForTimeout(220);
+check('Run all tooltip matches requested wording',
+  (await page.locator('#app-tooltip').textContent()) === 'Run all opened files',
+  await page.locator('#app-tooltip').textContent());
+
+// Both welcome_lab.cpp and Mixed/good.cpp have main(); Run executes only the active one.
+await page.click('#run');
+await waitFinished();
+check('Run compiles only active .cpp without duplicate main error',
+  /filtered ok/.test(await stdout()) && !(await errors()).trim(),
+  `out=${JSON.stringify((await stdout()).slice(-60))} err=${JSON.stringify((await errors()).slice(0, 120))}`);
+
+// Run all catches duplicate main() with real filenames & friendly message.
+await page.click('#run-all');
+await waitFor(/Compilation failed/i);
+const dupErr = await errors();
+check('duplicate main error names both files and omits /tmp/tu0.o',
+  /welcome_lab\.cpp/.test(dupErr) &&
+  /good\.cpp/.test(dupErr) &&
+  /A C\+\+ program can only have one main\(\)\. Close the extra tab and run again\./.test(dupErr) &&
+  !/\/tmp\/tu\d+\.o/.test(dupErr),
+  dupErr.slice(0, 220));
+
+// Multiple files example: clicking Run on main.cpp alone shows the updated "Run all" hint.
+await selectExample('Multiple files');
+await page.click('#run');
+await waitFor(/Compilation failed/i);
+const missingErr = await errors();
+check('missing symbol error shows demangled names and updated Run all hint',
+  /drawFlower\(\).*petals\(\) aren't defined in main\.cpp/.test(missingErr) &&
+  /It looks like you have other \.cpp files open and closed\. Try "Run all" after opening all the required files\./.test(missingErr),
+  missingErr.slice(0, 220));
+
+// Clicking Run all runs Multiple files cleanly.
+await page.click('#run-all');
+await waitFinished();
+check('Run all compiles and runs multi-file program',
+  /flower\(\) returned 16/.test(await stdout()) && !(await errors()).trim());
 
 // Legacy simplecpp.projects migration on first load.
 console.log('\nLegacy projects migration');

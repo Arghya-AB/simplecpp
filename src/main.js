@@ -30,6 +30,7 @@ let filterQuery = '';
 let draggedNodeId = null;
 let syncingEditor = false;
 let allowUnload = false;
+let lastRunContext = { mode: 'current', activeName: '' };
 
 let files = defaultFiles().map(f => ({ ...f, nodeId: null, path: null }));
 let active = 0;
@@ -223,6 +224,8 @@ function syncEditorActionStates() {
   }
   const runBtn = $('run');
   if (runBtn) runBtn.disabled = running || !hasFile;
+  const runAllBtn = $('run-all');
+  if (runAllBtn) runAllBtn.disabled = running || !hasFile;
 }
 
 function renderTabs() {
@@ -2223,6 +2226,62 @@ canvas.addEventListener('keydown', (e) => {
 });
 
 /* ---------------- worker ---------------- */
+function demangleCppName(sym) {
+  if (!sym) return 'symbol()';
+  if (sym.startsWith('_ZN')) {
+    let i = 3;
+    const parts = [];
+    while (i < sym.length && sym[i] !== 'E') {
+      const m = sym.slice(i).match(/^(\d+)/);
+      if (!m) break;
+      const len = Number(m[1]);
+      i += m[1].length;
+      if (i + len > sym.length) break;
+      parts.push(sym.slice(i, i + len));
+      i += len;
+    }
+    if (parts.length) return `${parts.join('::')}()`;
+  }
+  const simple = sym.match(/^_Z(\d+)/);
+  if (simple) {
+    const len = Number(simple[1]);
+    const start = 2 + simple[1].length;
+    if (start + len <= sym.length) return `${sym.slice(start, start + len)}()`;
+  }
+  return sym.endsWith('()') ? sym : `${sym}()`;
+}
+
+function formatMissingSymbolError(symbols, ctx) {
+  const names = [...new Set(symbols.map(demangleCppName))];
+  const verb = names.length === 1 ? "isn't" : "aren't";
+  const fnList = names.join(', ');
+  const activeTab = files[active];
+  const openNodeIds = new Set(files.map(f => f.nodeId).filter(Boolean));
+  const otherOpenCpp = files.filter((f, i) => i !== active && isSourceFile(f.name));
+  const otherClosedCpp = workspace.nodes.filter(
+    n => n.type === 'file' && isSourceFile(n.name) && !openNodeIds.has(n.id),
+  );
+  const fileName = (ctx && ctx.activeName ? ctx.activeName : (activeTab?.name || 'this file')).split('/').pop();
+
+  if (ctx && ctx.mode === 'current') {
+    if (otherOpenCpp.length && otherClosedCpp.length) {
+      return `${fnList} ${verb} defined in ${fileName}. It looks like you have other .cpp files open and closed. Try "Run all" after opening all the required files.`;
+    }
+    if (otherOpenCpp.length) {
+      return `${fnList} ${verb} defined in ${fileName}. It looks like you have other .cpp tabs open (${otherOpenCpp.map(f => f.name).join(', ')}). Try "Run all".`;
+    }
+    if (otherClosedCpp.length) {
+      return `${fnList} ${verb} defined in ${fileName}. It looks like you have other .cpp files in Saved Files that are closed. Try "Run all" after opening all the required files.`;
+    }
+    return `${fnList} ${verb} defined in ${fileName}. Make sure you wrote its definition or check for a spelling/parameter mismatch.`;
+  }
+
+  if (otherClosedCpp.length) {
+    return `${fnList} ${verb} defined in the open tabs. It looks like you have other .cpp files in Saved Files that are closed. Open all the required files and try "Run all" again.`;
+  }
+  return `${fnList} ${verb} defined in any open file. Make sure you wrote its definition or check for a spelling/parameter mismatch.`;
+}
+
 function createWorker() {
   const w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   w.onmessage = ({ data: msg }) => {
@@ -2235,7 +2294,11 @@ function createWorker() {
       case 'compileError':
       case 'runtimeError':
         restoreBestFrame();
-        append('errors', msg.text + '\n');
+        if (msg.type === 'compileError' && Array.isArray(msg.missingSymbols) && msg.missingSymbols.length) {
+          append('errors', formatMissingSymbolError(msg.missingSymbols, lastRunContext) + '\n');
+        } else {
+          append('errors', msg.text + '\n');
+        }
         showPanel('errors');
         setStatus(msg.type === 'compileError' ? 'Compilation failed.' : 'Runtime error.', 'error');
         running = false;
@@ -2284,19 +2347,40 @@ function stop() {
 }
 $('stop').onclick = stop;
 
-function run() {
+function run(mode = 'current') {
   if (running || !files.length) return;
-  running = true;
-  $('run').disabled = true;
-  $('stop').disabled = false;
   syncActiveBuffer();
+  const activeTab = files[active];
+  if (!activeTab) return;
+
+  let tabsToCompile;
+  if (mode === 'current') {
+    if (!isSourceFile(activeTab.name)) {
+      clearAll();
+      append('errors', `${activeTab.name} is a header file. Switch to a .cpp tab to run it, or click "Run all".\n`);
+      showPanel('errors');
+      setStatus('Select a .cpp file to run.', 'error');
+      return;
+    }
+    tabsToCompile = files.filter((f, i) => i === active || !isSourceFile(f.name));
+  } else {
+    tabsToCompile = files;
+  }
+
+  lastRunContext = {
+    mode,
+    activeName: activeTab.path || activeTab.name,
+  };
+  running = true;
+  syncEditorActionStates();
+  $('stop').disabled = false;
   clearAll();
   showPanel('terminal');
   const initial = termInput.value;
   termInput.value = '';
   resizeTermInput();
   setStatus('Starting…', 'busy');
-  const openFiles = files.map(f => ({ name: f.path || f.name, content: f.content }));
+  const openFiles = tabsToCompile.map(f => ({ name: f.path || f.name, content: f.content }));
   const openPaths = new Set(openFiles.map(f => f.name));
   const extraHeaders = getHeaderFilesForCompilation(workspace, openPaths);
   worker.postMessage({
@@ -2307,7 +2391,8 @@ function run() {
     sanitize: $('sanitize').checked,
   });
 }
-$('run').onclick = run;
+$('run').onclick = () => run('current');
+$('run-all').onclick = () => run('all');
 
 const ICON_SUN = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const ICON_MOON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12.8 9.8A5.2 5.2 0 1 1 6.2 3.2a4.2 4.2 0 0 0 6.6 6.6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';

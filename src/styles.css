@@ -92,6 +92,11 @@ button {
 button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); color: var(--primary-fg); border-color: var(--accent); font-weight: 700; }
 button.primary:disabled { opacity: .55; cursor: progress; }
+button.run-all {
+  background: var(--bg3); color: var(--accent); border-color: var(--accent); font-weight: 600;
+}
+button.run-all:hover:not(:disabled) { background: rgba(108, 182, 255, 0.14); }
+button.run-all:disabled { opacity: .45; cursor: default; }
 button.stop { background: #ef4444; color: #1b0707; border-color: #ef4444; font-weight: 700; }
 button.stop:disabled { opacity: .4; cursor: default; }
 button.icon { padding: 2px 9px; font-size: 16px; line-height: 1.2; }
