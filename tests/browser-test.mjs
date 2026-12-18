@@ -49,6 +49,9 @@ check('stdin/events use SharedArrayBuffer', /stdin\/events: shared/.test(await p
 check('page title is Simplecpp', (await page.title()) === 'Simplecpp');
 check('build mode defaults to Fast', (await page.inputValue('#build-mode')) === 'fast');
 check('stop button starts disabled', !(await page.isEnabled('#stop')));
+check('first-visit hint banner is visible initially', await page.locator('#first-visit-banner').isVisible());
+await page.click('#banner-dismiss');
+check('dismissing first-visit banner hides it', !(await page.locator('#first-visit-banner').isVisible()));
 
 const inkPixels = () => page.evaluate(() => {
   const c = document.getElementById('canvas');
@@ -1027,6 +1030,45 @@ await page.click('#run-all');
 await waitFinished();
 check('Run all compiles and runs multi-file program',
   /flower\(\) returned 16/.test(await stdout()) && !(await errors()).trim());
+
+/* 26. Collapsible user guide drawer & persistent first-visit banner. */
+console.log('\nUser guide drawer & first-visit banner');
+check('first-visit banner stays hidden after previous dismissal and reloads',
+  !(await page.locator('#first-visit-banner').isVisible()));
+check('help drawer starts closed', !(await page.locator('#help-drawer').isVisible()));
+await page.click('#toggle-help');
+check('clicking ? opens user guide drawer', await page.locator('#help-drawer').isVisible());
+check('user guide renders all 6 collapsible sections',
+  (await page.locator('#help-drawer details.help-section').count()) === 6);
+check('quick start square snippet is shown',
+  /turtleSim\("Square"/.test(await page.locator('#help-square-code').textContent() || ''));
+await page.waitForFunction(() => {
+  const img = document.querySelector('#help-drawer .help-figure img');
+  return img && img.complete && img.naturalWidth > 0;
+});
+check('quick start screenshot loads cleanly', true);
+
+await page.locator('#help-drawer .help-figure img').first().click();
+check('clicking a guide screenshot opens lightbox', await page.locator('#help-lightbox[open]').count() === 1);
+await page.click('#help-lightbox-close');
+check('closing lightbox hides it while keeping drawer open',
+  (await page.locator('#help-lightbox[open]').count()) === 0 &&
+  await page.locator('#help-drawer').isVisible());
+
+const helpBefore = await page.locator('#help-drawer').boundingBox();
+await dragHandle('#help-splitter', -120, 0);
+const helpAfter = await page.locator('#help-drawer').boundingBox();
+check('help drawer splitter resizes width',
+  helpAfter.width > helpBefore.width + 90,
+  `${helpBefore.width} -> ${helpAfter.width}`);
+await page.dblclick('#help-splitter');
+const helpReset = await page.locator('#help-drawer').boundingBox();
+check('double-clicking help splitter resets width',
+  Math.abs(helpReset.width - helpBefore.width) < 3,
+  `${helpReset.width}`);
+
+await page.keyboard.press('Escape');
+check('pressing Escape collapses user guide drawer', !(await page.locator('#help-drawer').isVisible()));
 
 // Legacy simplecpp.projects migration on first load.
 console.log('\nLegacy projects migration');

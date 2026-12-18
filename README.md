@@ -232,6 +232,8 @@ Undefined behaviour: null pointer dereference of type 'int' at /project/main.cpp
 | `src/examples.js` | Starter programs |
 | `src/projects.js` | Legacy saved project reader (for automatic migration) |
 | `src/workspace.js` | Hierarchical saved files & folders storage in `localStorage` |
+| `src/help.js` | In-app collapsible User Guide drawer content |
+| `public/help/` | Screenshots for the in-app User Guide (`npm run docs:screenshots`) |
 | `public/toolchain/` | WebAssembly toolchain and precompiled headers |
 | `public/coi-serviceworker.js` | Adds COOP/COEP headers on static hosts such as GitHub Pages |
 | `.github/workflows/deploy.yml` | Builds and publishes `dist/` to GitHub Pages |

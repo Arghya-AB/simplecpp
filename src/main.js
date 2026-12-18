@@ -9,6 +9,7 @@ import { cpp } from '@codemirror/lang-cpp';
 import { tags as t } from '@lezer/highlight';
 import './styles.css';
 import { editorIndentGuides } from './completions.js';
+import { renderHelpGuide } from './help.js';
 import { defaultFiles, EXAMPLES } from './examples.js';
 import {
   loadWorkspace, getNodeById, getNodePath, getChildren, getAllFolders,
@@ -55,9 +56,10 @@ function loadPrefs() {
       ? Math.max(10, Math.min(32, Math.round(raw.fontSize)))
       : DEFAULT_EDITOR_FONT;
     const wordWrap = !!(raw && raw.wordWrap);
-    return { theme, fontSize, wordWrap };
+    const seenHint = !!(raw && raw.seenHint);
+    return { theme, fontSize, wordWrap, seenHint };
   } catch {
-    return { theme: 'dark', fontSize: DEFAULT_EDITOR_FONT, wordWrap: false };
+    return { theme: 'dark', fontSize: DEFAULT_EDITOR_FONT, wordWrap: false, seenHint: false };
   }
 }
 
@@ -2562,6 +2564,132 @@ function setEditorFontSize(size) {
 $('font-dec').onclick = () => setEditorFontSize(editorFontSize - 1);
 $('font-inc').onclick = () => setEditorFontSize(editorFontSize + 1);
 updateCursorPosition();
+
+/* ---------------- user guide drawer & first-visit hint ---------------- */
+const helpDrawer = $('help-drawer');
+const helpToggleBtn = $('toggle-help');
+const helpLightbox = $('help-lightbox');
+const helpLightboxImg = $('help-lightbox-img');
+const helpLightboxCaption = $('help-lightbox-caption');
+let helpRendered = false;
+
+function positionHelpDrawer() {
+  const topbar = $('app').querySelector('.topbar');
+  if (topbar && helpDrawer) {
+    helpDrawer.style.top = `${topbar.getBoundingClientRect().bottom}px`;
+  }
+}
+
+function setHelpOpen(open) {
+  if (!helpDrawer) return;
+  hideTooltip();
+  if (open && !helpRendered) {
+    helpRendered = true;
+    renderHelpGuide($('help-content'), {
+      onCopy: () => setStatus('Copied square example to clipboard.'),
+      onZoom: (src, alt, caption) => {
+        if (!helpLightbox || !helpLightboxImg) return;
+        helpLightboxImg.src = src;
+        helpLightboxImg.alt = alt || '';
+        if (helpLightboxCaption) helpLightboxCaption.textContent = caption || '';
+        helpLightbox.showModal();
+      },
+    });
+  }
+  positionHelpDrawer();
+  helpDrawer.hidden = !open;
+  if (helpToggleBtn) {
+    helpToggleBtn.setAttribute('aria-expanded', String(open));
+    helpToggleBtn.classList.toggle('active', open);
+  }
+}
+
+if (helpToggleBtn) helpToggleBtn.onclick = () => setHelpOpen(helpDrawer.hidden);
+if ($('help-close')) $('help-close').onclick = () => setHelpOpen(false);
+
+const helpSplitterHandle = $('help-splitter');
+const DEFAULT_HELP_WIDTH = 410;
+let helpWidth = DEFAULT_HELP_WIDTH;
+function setHelpWidth(px) {
+  if (!helpDrawer || !helpSplitterHandle) return;
+  const maxW = Math.max(280, Math.min(760, window.innerWidth - 160));
+  helpWidth = Math.max(280, Math.min(maxW, Math.round(px)));
+  helpDrawer.style.setProperty('--help-width', `${helpWidth}px`);
+  helpSplitterHandle.setAttribute('aria-valuemax', String(maxW));
+  helpSplitterHandle.setAttribute('aria-valuenow', String(helpWidth));
+}
+if (helpSplitterHandle) {
+  helpSplitterHandle.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const previousCursor = document.body.style.cursor;
+    const previousUserSelect = document.body.style.userSelect;
+    helpSplitterHandle.classList.add('dragging');
+    document.body.classList.add('resizing');
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    const move = (e) => setHelpWidth(window.innerWidth - e.clientX);
+    const end = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      helpSplitterHandle.classList.remove('dragging');
+      document.body.classList.remove('resizing');
+      document.body.style.cursor = previousCursor;
+      document.body.style.userSelect = previousUserSelect;
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  });
+  helpSplitterHandle.addEventListener('keydown', (event) => {
+    const step = event.shiftKey ? 48 : 16;
+    if (event.key === 'Home') { event.preventDefault(); setHelpWidth(DEFAULT_HELP_WIDTH); }
+    else if (event.key === 'ArrowLeft') { event.preventDefault(); setHelpWidth(helpWidth + step); }
+    else if (event.key === 'ArrowRight') { event.preventDefault(); setHelpWidth(helpWidth - step); }
+  });
+  helpSplitterHandle.addEventListener('dblclick', (event) => {
+    event.preventDefault();
+    setHelpWidth(DEFAULT_HELP_WIDTH);
+  });
+}
+if ($('help-lightbox-close')) $('help-lightbox-close').onclick = () => helpLightbox.close();
+if (helpLightbox) {
+  helpLightbox.addEventListener('click', (e) => {
+    if (e.target === helpLightbox) helpLightbox.close();
+  });
+}
+window.addEventListener('resize', () => {
+  if (helpDrawer && !helpDrawer.hidden) {
+    positionHelpDrawer();
+    setHelpWidth(helpWidth);
+  }
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && helpDrawer && !helpDrawer.hidden && !(helpLightbox && helpLightbox.open) && !modal.open) {
+    setHelpOpen(false);
+  }
+});
+
+const firstVisitBanner = $('first-visit-banner');
+function dismissFirstVisitHint() {
+  if (firstVisitBanner) firstVisitBanner.hidden = true;
+  if (!prefs.seenHint) {
+    prefs.seenHint = true;
+    savePrefs();
+  }
+  if (helpDrawer && !helpDrawer.hidden) positionHelpDrawer();
+}
+if (firstVisitBanner && !prefs.seenHint) {
+  firstVisitBanner.hidden = false;
+}
+if ($('banner-dismiss')) $('banner-dismiss').onclick = dismissFirstVisitHint;
+if ($('banner-open-help')) {
+  $('banner-open-help').onclick = () => {
+    dismissFirstVisitHint();
+    setHelpOpen(true);
+  };
+}
 
 window.addEventListener('keydown', (e) => {
   const isRefresh = e.key === 'F5' || ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'r' || e.key === 'R'));

@@ -78,8 +78,17 @@
           <button id="toggle-theme" class="icon sm" title="Switch to light theme" aria-label="Toggle color theme" aria-pressed="false">
             <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
           </button>
+          <button id="toggle-help" class="icon sm help-btn" title="User guide &amp; help (?)" aria-label="Toggle user guide" aria-expanded="false">?</button>
         </div>
       </header>
+
+      <div id="first-visit-banner" class="first-visit-banner" role="region" aria-label="Welcome tip" hidden>
+        <span>New here? Organize code in <strong>Saved Files</strong>, click <strong>Run</strong> (or <strong>Run all</strong> for multi-file programs), type inputs in the bottom <strong>INPUT</strong> bar, and export <code>.zip</code> backups regularly.</span>
+        <div class="banner-actions">
+          <button type="button" id="banner-open-help" class="banner-link">Open user guide</button>
+          <button type="button" id="banner-dismiss" class="banner-close" aria-label="Dismiss welcome tip">Got it</button>
+        </div>
+      </div>
 
       <main>
         <aside class="pane sidebar-pane" id="sidebar-pane" aria-label="Saved files">
@@ -246,6 +255,26 @@
         </span>
         <span id="env-info" class="muted"></span>
       </footer>
+      <aside id="help-drawer" class="help-drawer" aria-label="User guide" hidden>
+        <div id="help-splitter" class="splitter splitter-vertical help-splitter" role="separator"
+             aria-orientation="vertical" aria-label="Resize user guide"
+             aria-valuemin="280" aria-valuemax="760" aria-valuenow="410" tabindex="0"
+             title="Drag to resize user guide (double-click to reset)"></div>
+        <div class="help-drawer-inner">
+          <div class="pane-head help-drawer-head">
+            <span class="pane-title">User Guide</span>
+            <button type="button" id="help-close" class="icon sm" title="Close guide (Esc)" aria-label="Close user guide">×</button>
+          </div>
+          <div id="help-content" class="help-content"></div>
+        </div>
+      </aside>
+
+      <dialog id="help-lightbox" class="help-lightbox" aria-label="Enlarged screenshot">
+        <button type="button" id="help-lightbox-close" class="icon help-lightbox-close" aria-label="Close image">×</button>
+        <img id="help-lightbox-img" alt="" />
+        <p id="help-lightbox-caption"></p>
+      </dialog>
+
       <div id="tree-context-menu" class="popup-menu tree-ctx-menu" role="menu" hidden></div>
       <div id="app-tooltip" class="app-tooltip" role="tooltip" hidden></div>
     </div>
