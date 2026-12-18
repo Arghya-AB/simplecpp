@@ -33,6 +33,10 @@ async function selectExample(name) {
     if (/Unsaved changes/.test(title || '')) await page.click('#ws-modal-secondary');
   }
 }
+async function openSidebarFile(path) {
+  await page.locator(`.tree-row[data-path="${path}"]`).click();
+  await page.waitForSelector(`.tree-row[data-path="${path}"].active-file`);
+}
 
 await page.goto(base, { waitUntil: 'load' });
 // The service worker may reload the page once on first visit to take control.
@@ -679,6 +683,7 @@ check('choosing create copy saves welcome_lab (2).cpp',
 
 // Conflict prompt: open welcome_lab.cpp, import again -> Overwrite (editor updates live).
 await page.locator('.tree-row[data-path="welcome_lab.cpp"]').click();
+await waitFor(/Opened welcome_lab\.cpp/);
 const conflictFile2 = {
   name: 'welcome_lab.cpp',
   mimeType: 'text/plain',
@@ -729,7 +734,6 @@ await rm(mixedZipPath, { force: true });
 
 /* 21. Duplicate file & Save As… */
 console.log('\nDuplicate & Save As');
-await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
 await clickTreeAction('Mixed/good.cpp', 'good.cpp', 'Duplicate');
 await page.waitForSelector('.tree-row[data-path="Mixed/good (2).cpp"]');
 check('duplicate creates a copy in the same folder',
@@ -738,6 +742,7 @@ check('duplicate creates a copy in the same folder',
 
 // Save As… into another folder without modifying the original file.
 await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
+await waitFor(/Opened Mixed\/good\.cpp/);
 await page.click('#save-as-project');
 await page.fill('#ws-modal-name', 'forked.cpp');
 const labFolderId = await page.locator('.tree-row[data-path="Assignments/Lab 1"]').getAttribute('data-id');
@@ -749,6 +754,7 @@ await page.keyboard.press('ControlOrMeta+A');
 await page.keyboard.insertText('#include <simplecpp>\nint main(){ cout << "forked ok" << endl; return 0; }\n');
 await page.click('#save-project');
 await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
+await waitFor(/Opened Mixed\/good\.cpp/);
 const origContent = await page.evaluate(() =>
   [...document.querySelectorAll('#editor .cm-line')].map(e => e.textContent).join('\n'));
 check('editing Save As fork leaves original unchanged', /filtered ok/.test(origContent),
@@ -812,8 +818,8 @@ check('editing saved file shows dirty dot on tab and sidebar',
 await page.selectOption('#example-select', 'Blank');
 await page.waitForSelector('#workspace-modal[open]');
 await page.click('#ws-modal-secondary');
-await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
-await waitFor(/Opened Mixed\/good\.cpp/);
+await page.waitForFunction(() => !document.querySelector('.tree-row.active-file'));
+await openSidebarFile('Mixed/good.cpp');
 check('Discard preserves original saved file content',
   !/temp edit to discard/.test(await page.evaluate(() =>
     [...document.querySelectorAll('#editor .cm-line')].map(e => e.textContent).join('\n'))));
@@ -825,8 +831,8 @@ await page.keyboard.insertText('\n// saved via prompt');
 await page.selectOption('#example-select', 'Blank');
 await page.waitForSelector('#workspace-modal[open]');
 await page.click('#ws-modal-submit');
-await page.locator('.tree-row[data-path="Mixed/good.cpp"]').click();
-await waitFor(/Opened Mixed\/good\.cpp/);
+await page.waitForFunction(() => !document.querySelector('.tree-row.active-file'));
+await openSidebarFile('Mixed/good.cpp');
 check('Save in prompt persists edits to saved file',
   /saved via prompt/.test(await page.evaluate(() =>
     [...document.querySelectorAll('#editor .cm-line')].map(e => e.textContent).join('\n'))));
@@ -906,6 +912,58 @@ check('theme, word wrap, and font size persist across reload',
   (await editorFontSizePx()) === sizeBeforeBtn + 1,
   `theme=${await page.evaluate(() => document.documentElement.dataset.theme)} font=${await editorFontSizePx()}`);
 
+/* 24. Single-click replace, double-click new tab & close all tabs via the cross mark. */
+console.log('\nSingle-click replace, double-click new tab & close all tabs');
+await selectExample('Blank');
+await openSidebarFile('Mixed/good.cpp');
+check('single-click replaces current file with clicked file',
+  (await page.locator('#file-tabs .tab').count()) === 1 &&
+  await page.locator('.tree-row[data-path="Mixed/good.cpp"]').evaluate(el => el.classList.contains('active-file')));
+
+await openSidebarFile('welcome_lab.cpp');
+check('single-click on another file closes previous and opens new one',
+  (await page.locator('#file-tabs .tab').count()) === 1 &&
+  /welcome_lab\.cpp/.test(await page.locator('#file-tabs .tab').first().textContent()));
+
+await page.locator('.tree-row[data-path="Mixed/good.cpp"]').dblclick();
+await waitFor(/Opened Mixed\/good\.cpp/);
+check('double-click opens file in a new tab alongside current file',
+  (await page.locator('#file-tabs .tab').count()) === 2);
+
+await page.locator('.tree-row[data-path="welcome_lab.cpp"]').dblclick();
+await page.waitForTimeout(300);
+check('double-clicking an already-open file does nothing',
+  (await page.locator('#file-tabs .tab').count()) === 2 &&
+  /good\.cpp/.test(await page.locator('#file-tabs .tab.active').textContent()));
+
+// Close the first tab so only good.cpp remains, then test closing the last dirty tab.
+await page.locator('#file-tabs .tab .tab-close').first().click();
+check('closing one of two tabs leaves the other open', (await page.locator('#file-tabs .tab').count()) === 1);
+
+await page.locator('#editor .cm-content').click();
+await page.keyboard.press('End');
+await page.keyboard.insertText('\n// close-last-dirty');
+await page.locator('#file-tabs .tab .tab-close').first().click();
+await page.waitForSelector('#workspace-modal[open]');
+await page.click('#ws-modal-cancel');
+check('cancelling close on last dirty tab keeps it open', (await page.locator('#file-tabs .tab').count()) === 1);
+
+await page.locator('#file-tabs .tab .tab-close').first().click();
+await page.waitForSelector('#workspace-modal[open]');
+await page.click('#ws-modal-secondary');
+check('closing last tab leaves no tabs and shows empty state',
+  (await page.locator('#file-tabs .tab').count()) === 0 &&
+  await page.locator('#editor-empty').isVisible() &&
+  await page.locator('#run').isDisabled() &&
+  await page.locator('#format').isDisabled() &&
+  await page.locator('#save-project').isDisabled());
+
+await openSidebarFile('Mixed/good.cpp');
+check('clicking a file from empty state re-opens editor and enables Run',
+  (await page.locator('#file-tabs .tab').count()) === 1 &&
+  !(await page.locator('#editor-empty').isVisible()) &&
+  await page.locator('#run').isEnabled());
+
 // Legacy simplecpp.projects migration on first load.
 console.log('\nLegacy projects migration');
 await page.evaluate(() => {
@@ -928,6 +986,7 @@ await page.waitForSelector('#editor .cm-content', { timeout: 30000 });
 check('legacy saved project migrates into left sidebar',
   (await page.locator('.tree-row[data-path="Legacy One.cpp"]').count()) === 1);
 await page.locator('.tree-row[data-path="Legacy One.cpp"]').click();
+await waitFor(/Opened Legacy One\.cpp/);
 await page.click('#run');
 await waitFinished();
 check('migrated file compiles and runs',

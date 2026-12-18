@@ -49,10 +49,13 @@ built-in starter examples.
   **Save as…** icon beside it (or press `Ctrl`/`Cmd` + `Shift` + `S`) to save a
   copy under a new name or folder without modifying the original, or choose
   **Duplicate** from a file's `⋯` (or right-click) menu in the sidebar.
-- Click any `.cpp` file in the sidebar to open, compile, and run it. Headers in
+- Single-click any file in the sidebar to close the currently open file(s) and
+  load it for editing, compiling, and running. Double-click a file to open it in
+  a new tab alongside open files (if it is already open, nothing changes). You
+  can close any tab—including the last open tab—using its `×` button. Headers in
   the same folder or workspace remain available to `#include "..."`. To compile
-  multiple `.cpp` files together, click **Open all files** on a folder or **+**
-  (`Ctrl`/`Cmd` + click) on additional files.
+  all files in a folder together, open the folder's `⋯` (or right-click) menu
+  and choose **Open all files in tabs**.
 - Drag and drop (or use the row actions) to move, rename, or delete items, and
   use the filter box or **Collapse all folders** button to navigate large
   collections.

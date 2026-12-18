@@ -24,6 +24,8 @@ import { makeEventBuffer, makeStdinBuffer, pushEvent, pushStdin, resetEvents, re
 const $ = (id) => document.getElementById(id);
 let workspace = loadWorkspace();
 let selectedFolderId = null;
+let selectedNodeId = null;
+let pendingFileClickTimer = null;
 let filterQuery = '';
 let draggedNodeId = null;
 let syncingEditor = false;
@@ -107,7 +109,7 @@ const view = new EditorView({
     themeCompartment.of(prefs.theme === 'light' ? lightEditorTheme : oneDark),
     wrapCompartment.of(prefs.wordWrap ? EditorView.lineWrapping : []),
     EditorView.updateListener.of(u => {
-      if (u.docChanged && !syncingEditor) {
+      if (u.docChanged && !syncingEditor && files[active]) {
         files[active].content = u.state.doc.toString();
         updateDirtyIndicators();
       }
@@ -146,6 +148,7 @@ function isTabDirty(tab) {
 }
 
 function hasUnsavedChanges() {
+  if (!files.length) return false;
   syncActiveBuffer();
   if (files.some(isTabDirty)) return true;
   if (currentExampleName && Object.prototype.hasOwnProperty.call(EXAMPLES, currentExampleName)) {
@@ -187,6 +190,10 @@ function updateDirtyIndicators() {
 function updateCursorPosition() {
   const el = $('editor-cursor');
   if (!el || !view) return;
+  if (!files[active]) {
+    el.textContent = '—';
+    return;
+  }
   const sel = view.state.selection.main;
   const line = view.state.doc.lineAt(sel.head);
   const col = sel.head - line.from + 1;
@@ -197,10 +204,25 @@ function updateCursorPosition() {
 function updateEditorFooter(dirty = hasUnsavedChanges()) {
   const cur = files[active];
   let prefix = '';
-  if (cur && cur.path) prefix = `${cur.path}${dirty ? ' (unsaved)' : ''} · `;
+  if (!cur) prefix = 'No file open · ';
+  else if (cur.path) prefix = `${cur.path}${dirty ? ' (unsaved)' : ''} · `;
   else if (dirty) prefix = `${currentExampleName || 'Unsaved'} (unsaved) · `;
   const infoEl = $('editor-foot-info');
   if (infoEl) infoEl.textContent = `${prefix}C++17/C++20 · compiled entirely in your browser`;
+}
+
+function syncEditorActionStates() {
+  const hasFile = !!files[active];
+  const pane = $('editor-pane');
+  const empty = $('editor-empty');
+  if (pane) pane.classList.toggle('no-open-file', !hasFile);
+  if (empty) empty.hidden = hasFile;
+  for (const id of ['format', 'save-project', 'save-as-project', 'download', 'editor-find']) {
+    const btn = $(id);
+    if (btn) btn.disabled = !hasFile;
+  }
+  const runBtn = $('run');
+  if (runBtn) runBtn.disabled = running || !hasFile;
 }
 
 function renderTabs() {
@@ -225,21 +247,30 @@ function renderTabs() {
     tab.appendChild(close);
     box.appendChild(tab);
   });
+  syncEditorActionStates();
   updateDirtyIndicators();
 }
 
 function syncEditorFromActive() {
   syncingEditor = true;
   try {
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: files[active].content } });
+    if (!files.length) {
+      active = -1;
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' } });
+    } else {
+      active = Math.max(0, Math.min(active, files.length - 1));
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: files[active].content } });
+    }
   } finally {
     syncingEditor = false;
   }
   renderTabs();
   renderFileTree();
+  updateCursorPosition();
 }
 
 function selectFile(i) {
+  if (!files.length) return;
   syncActiveBuffer();
   active = Math.max(0, Math.min(i, files.length - 1));
   syncEditorFromActive();
@@ -247,7 +278,7 @@ function selectFile(i) {
 }
 
 async function removeFile(i) {
-  if (files.length === 1) return;
+  if (i < 0 || i >= files.length) return;
   syncActiveBuffer();
   const target = files[i];
   if (isTabDirty(target)) {
@@ -264,7 +295,15 @@ async function removeFile(i) {
     }
   }
   files.splice(i, 1);
-  if (active >= files.length) active = files.length - 1;
+  if (!files.length) {
+    active = -1;
+    currentExampleName = null;
+    select.value = '';
+  } else if (active >= files.length) {
+    active = files.length - 1;
+  } else if (i < active) {
+    active -= 1;
+  }
   syncEditorFromActive();
 }
 
@@ -456,7 +495,7 @@ function renderExampleOptions(selected) {
   select.innerHTML = '';
   const placeholder = document.createElement('option');
   placeholder.value = '';
-  placeholder.textContent = '— Saved file —';
+  placeholder.textContent = '— Choose example —';
   placeholder.hidden = true;
   placeholder.disabled = true;
   select.appendChild(placeholder);
@@ -589,6 +628,7 @@ async function openWorkspaceFile(nodeId, { append = false, skipConfirm = false }
   }
   currentExampleName = null;
   select.value = '';
+  selectedNodeId = node.id;
   selectedFolderId = node.parentId ?? null;
   expandAncestors(workspace, node.id);
   syncEditorFromActive();
@@ -775,16 +815,19 @@ function promptDeleteNode(nodeId) {
       const path = getNodePath(workspace, nodeId);
       const removed = new Set(deleteNode(workspace, nodeId));
       if (selectedFolderId && removed.has(selectedFolderId)) selectedFolderId = null;
+      if (selectedNodeId && removed.has(selectedNodeId)) selectedNodeId = null;
 
       const hadDeletedTab = files.some(f => f.nodeId && removed.has(f.nodeId));
       if (hadDeletedTab) {
         files = files.filter(f => !f.nodeId || !removed.has(f.nodeId));
         if (!files.length) {
-          loadExample('Blank');
-        } else {
-          if (active >= files.length) active = files.length - 1;
-          syncEditorFromActive();
+          active = -1;
+          currentExampleName = null;
+          select.value = '';
+        } else if (active >= files.length) {
+          active = files.length - 1;
         }
+        syncEditorFromActive();
       } else {
         renderFileTree();
       }
@@ -808,6 +851,10 @@ function makeActionButton(iconHtml, title, onClick, extraClass = '') {
 }
 
 function renderFileTree() {
+  if (pendingFileClickTimer) {
+    clearTimeout(pendingFileClickTimer);
+    pendingFileClickTimer = null;
+  }
   hideTooltip();
   const container = $('file-tree');
   container.innerHTML = '';
@@ -913,6 +960,7 @@ function renderFileTree() {
         });
 
         row.onclick = () => {
+          selectedNodeId = node.id;
           selectedFolderId = node.id;
           toggleFolderExpanded(workspace, node.id);
           renderFileTree();
@@ -977,6 +1025,7 @@ function renderFileTree() {
         if (isExpanded) renderBranch(node.id, depth + 1);
       } else {
         if (activeNodeId === node.id) row.classList.add('active-file');
+        if (selectedNodeId === node.id && activeNodeId !== node.id) row.classList.add('selected-node');
         if (dirtyNodeIds.has(node.id)) row.classList.add('dirty');
 
         const spacer = document.createElement('span');
@@ -1007,8 +1056,33 @@ function renderFileTree() {
         });
 
         row.onclick = (e) => {
-          const append = e.ctrlKey || e.metaKey || (isHeaderFile(node.name) && files.some(f => isSourceFile(f.name)));
-          openWorkspaceFile(node.id, { append });
+          // Update selection classes in place so the row DOM element stays
+          // intact for a subsequent dblclick event.
+          selectedNodeId = node.id;
+          selectedFolderId = node.parentId ?? null;
+          for (const el of container.querySelectorAll('.tree-row.selected-node, .tree-row.selected-folder')) {
+            el.classList.remove('selected-node', 'selected-folder');
+          }
+          if (!row.classList.contains('active-file')) row.classList.add('selected-node');
+
+          if (pendingFileClickTimer) {
+            clearTimeout(pendingFileClickTimer);
+            pendingFileClickTimer = null;
+          }
+          if (e.detail >= 2) return;
+          const append = e.ctrlKey || e.metaKey;
+          pendingFileClickTimer = setTimeout(() => {
+            pendingFileClickTimer = null;
+            openWorkspaceFile(node.id, { append });
+          }, 220);
+        };
+        row.ondblclick = () => {
+          if (pendingFileClickTimer) {
+            clearTimeout(pendingFileClickTimer);
+            pendingFileClickTimer = null;
+          }
+          if (files.some(f => f.nodeId === node.id)) return;
+          openWorkspaceFile(node.id, { append: true });
         };
 
         row.addEventListener('dragstart', (e) => {
@@ -1036,6 +1110,7 @@ function hasExternalFiles(dt) {
 const fileTreeEl = $('file-tree');
 fileTreeEl.addEventListener('click', (e) => {
   if (e.target === fileTreeEl) {
+    selectedNodeId = null;
     selectedFolderId = null;
     renderFileTree();
   }
@@ -1102,6 +1177,10 @@ function closeAllMenus() {
 }
 
 function openTreeMenu(node, anchorOrEvent) {
+  if (pendingFileClickTimer) {
+    clearTimeout(pendingFileClickTimer);
+    pendingFileClickTimer = null;
+  }
   closeAllMenus();
   hideTooltip();
   treeCtxMenu.innerHTML = '';
@@ -1462,6 +1541,7 @@ $('import-folder-input').addEventListener('change', async (e) => {
 });
 
 $('sidebar-new-file').onclick = () => promptNewFile(selectedFolderId);
+$('editor-empty-new').onclick = () => promptNewFile(selectedFolderId);
 $('sidebar-new-folder').onclick = () => promptNewFolder(selectedFolderId);
 $('sidebar-collapse-all').onclick = () => {
   if (collapseAllFolders(workspace)) {
@@ -1531,6 +1611,7 @@ $('new-file').onclick = () => {
 function saveCurrentProject() {
   syncActiveBuffer();
   const activeTab = files[active];
+  if (!activeTab) return Promise.resolve(false);
 
   // If already editing saved file(s), persist all dirty saved tabs (and any unsaved companion tabs).
   if (activeTab && activeTab.nodeId) {
@@ -1882,6 +1963,7 @@ function getFormatter() {
 }
 
 async function formatActiveFile() {
+  if (!files[active]) return;
   files[active].content = view.state.doc.toString();
   setStatus('Formatting…', 'busy');
   try {
@@ -1904,6 +1986,7 @@ $('format').onclick = formatActiveFile;
 
 /* ---------------- download ---------------- */
 function downloadActiveFile() {
+  if (!files[active]) return;
   files[active].content = view.state.doc.toString();
   const name = files[active].name;
   triggerBlobDownload(new Blob([files[active].content], {
@@ -2156,14 +2239,14 @@ function createWorker() {
         showPanel('errors');
         setStatus(msg.type === 'compileError' ? 'Compilation failed.' : 'Runtime error.', 'error');
         running = false;
-        $('run').disabled = false;
+        syncEditorActionStates();
         $('stop').disabled = true;
         break;
       case 'done':
         restoreBestFrame();
         setStatus(`Finished in ${msg.ms} ms (exit ${msg.result.exitCode}).`);
         running = false;
-        $('run').disabled = false;
+        syncEditorActionStates();
         $('stop').disabled = true;
         break;
     }
@@ -2172,7 +2255,7 @@ function createWorker() {
     append('errors', 'Worker error: ' + e.message + '\n');
     setStatus('Worker error.', 'error');
     running = false;
-    $('run').disabled = false;
+    syncEditorActionStates();
     $('stop').disabled = true;
   };
   return w;
@@ -2191,7 +2274,7 @@ function stop() {
   worker = createWorker();
   worker.postMessage({ type: 'warm' });
   running = false;
-  $('run').disabled = false;
+  syncEditorActionStates();
   $('stop').disabled = true;
   resetEvents(eventSab);
   resetStdin(stdinSab);
@@ -2202,7 +2285,7 @@ function stop() {
 $('stop').onclick = stop;
 
 function run() {
-  if (running) return;
+  if (running || !files.length) return;
   running = true;
   $('run').disabled = true;
   $('stop').disabled = false;
