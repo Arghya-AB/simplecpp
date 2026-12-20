@@ -220,6 +220,15 @@ export async function runModule(module, opts) {
       return undefined;
     },
   });
+  const missingSymbols = WebAssembly.Module.imports(module)
+    .filter(imp => imp.module === 'env' && !(imp.name in env) && !/^__(ubsan|asan|lsan|msan|tsan)_/.test(imp.name))
+    .map(imp => imp.name);
+  if (missingSymbols.length) {
+    const err = new Error(`Undefined symbol: ${missingSymbols.join(', ')}`);
+    err.missingSymbols = missingSymbols;
+    throw err;
+  }
+
   const instance = await WebAssembly.instantiate(module, {
     env: envImports,
     wasi_snapshot_preview1: wasi.wasiImport,
