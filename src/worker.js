@@ -54,6 +54,10 @@ self.onmessage = async (e) => {
     });
     send({ type: 'done', ms: Math.round(performance.now() - t0), result });
   } catch (err) {
+    if (err && Array.isArray(err.missingSymbols) && err.missingSymbols.length) {
+      send({ type: 'compileError', text: err.message, missingSymbols: err.missingSymbols });
+      return;
+    }
     const text = (err && err.message) ? err.message : String(err);
     if (/unreachable|out of bounds|undefined element|function signature/i.test(text)) {
       send({ type: 'runtimeError', text: 'Runtime error: ' + text });

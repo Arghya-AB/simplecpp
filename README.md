@@ -28,29 +28,68 @@ example; pick any example and press **Run** (or `Ctrl`/`Cmd` + `Enter`). The **B
 **Fast** (quick compiles); **Quality** trades compile time for a faster-running
 program.
 
-### Saving your own projects
+### Saving files, folders, and sub-folders
 
-The save icon in the editor header prompts for a name and stores the current
-project in the browser's `localStorage`, so it remains available after reloads.
-Saved projects appear in the **Project** dropdown under **Saved projects**;
-selecting one restores all of its files and the previously active file. Saving
-again under the same name replaces the saved project. Built-in example names
-are reserved.
+The **Saved Files** panel on the left stores your `.cpp`/`.h` files and nested
+folders/sub-folders in the browser's `localStorage` so they remain available
+after reloads. The **Examples** dropdown in the top bar stays reserved for
+built-in starter examples.
 
-The stored value is a versioned JSON document under the
-`simplecpp.projects` key:
+- Click the **New file** or **New folder** buttons in the sidebar header (or on
+  any folder row) to create `.cpp` files, headers, and arbitrarily nested
+  sub-folders.
+- Click the save icon in the editor header (or press `Ctrl`/`Cmd` + `S`) to save
+  an unsaved file or multi-file set into any folder, or to save edits to an
+  existing saved file. Both saved files and built-in examples with unsaved
+  changes show an amber dot on the tab (and sidebar row for saved files),
+  highlight the Save button, and prompt to **Save**, **Discard**, or **Cancel**
+  when switching files/examples, closing a dirty tab, or refreshing with
+  `Ctrl`/`Cmd` + `R` or `F5` (closing the tab or clicking the browser's toolbar
+  reload button shows the browser's native leave confirmation). Click the
+  **Save as…** icon beside it (or press `Ctrl`/`Cmd` + `Shift` + `S`) to save a
+  copy under a new name or folder without modifying the original, or choose
+  **Duplicate** from a file's `⋯` (or right-click) menu in the sidebar.
+- Single-click any file in the sidebar to close the currently open file(s) and
+  load it. Double-click a file to open it in a new tab alongside open files (if
+  it is already open, nothing changes). You can close any tab—including the last
+  open tab—using its `×` button. Headers in the same folder or workspace remain
+  available to `#include "..."`.
+- **Run** compiles and runs only the **current opened `.cpp` file** (so you can
+  keep other files open for reference without `main()` conflicts). **Run all**
+  compiles and links **all opened files** together (for multi-file programs like
+  **Multiple files** or **Fractals**). If a function is missing or two open tabs
+  both define `main()`, the **Errors** tab explains which files are involved in
+  plain language.
+- Drag and drop (or use the row actions) to move, rename, or delete items, and
+  use the filter box or **Collapse all folders** button to navigate large
+  collections.
+- Use **Import** and **Export** at the bottom of the sidebar to back up and
+  restore your workspace:
+  - **Export**: download all saved files and folders as a single `.zip`,
+    download any individual folder as a `.zip` (from its row hover icon), or
+    pick specific files and folders to export (selecting a single file downloads
+    it directly; multiple items download as a `.zip`).
+  - **Import**: upload single/multiple files, an entire folder hierarchy, or a
+    `.zip` backup—or drag and drop files, folders, or `.zip` archives directly
+    from disk into the sidebar or onto a folder. Non-code/system files (such as
+    `.DS_Store`, `.o`, `.out`, and hidden folders) are automatically skipped;
+    only `.cpp`, `.cc`, `.cxx`, `.c`, `.h`, `.hpp`, `.hh`, `.hxx`, and `.txt`
+    files are imported. When an imported file collides with an existing name,
+    you are asked whether to **Overwrite** or **Create copy**.
+
+The workspace is stored as a versioned JSON document under the
+`simplecpp.workspace` key (existing projects from `simplecpp.projects` are
+migrated automatically on first load):
 
 ```json
 {
-  "format": "simplecpp-projects",
+  "format": "simplecpp-workspace",
   "version": 1,
-  "projects": [
-    {
-      "name": "My project",
-      "activeFile": "main.cpp",
-      "files": [{ "name": "main.cpp", "content": "..." }]
-    }
-  ]
+  "nodes": [
+    { "id": "f_1", "type": "folder", "name": "Assignments", "parentId": null },
+    { "id": "n_1", "type": "file", "name": "hello.cpp", "parentId": "f_1", "content": "..." }
+  ],
+  "expanded": ["f_1"]
 }
 ```
 
@@ -129,11 +168,16 @@ example is a ready-made three-file project (`main.cpp`, `fractals.h`,
 `fractals.cpp`).
 
 The **Format** button next to the file tabs (or `Ctrl`/`Cmd` + `Shift` + `F`)
-runs real clang-format in WebAssembly on the active file. The download button
-beside **+** saves that file with its exact tab name. In the editor, **Tab**
-inserts four spaces and **Shift+Tab** outdents without moving focus out of the
-editor. **Ctrl/Cmd + +** enlarges the editor font, **Ctrl/Cmd + -** shrinks it,
-and **Ctrl/Cmd + 0** resets it.
+runs real clang-format in WebAssembly on the active file using **4-space**
+indentation (matching `Tab`). The download button beside **+** saves that file
+with its exact tab name. The editor uses **Tab** to insert 4 spaces (`Shift+Tab`
+outdents), has autocomplete turned off so typing stays distraction-free, and
+includes subtle 4-space indent guides, underlined matching brackets (so the
+cursor remains visible beside brackets), a `Ln, Col` cursor indicator in the
+footer, and toolbar buttons for **Find & replace** (`Ctrl`/`Cmd` + `F`), **Word
+wrap**, **Font size** (`A−` / `A+`, or `Ctrl`/`Cmd` + `−`/`+`/`0`), and **Dark /
+Light theme** (in the top bar). Theme, word wrap, and font size are saved in
+`localStorage` under `simplecpp.prefs`.
 While a program is running, **Run** stays disabled and **Stop** terminates it;
 the editor and console are immediately usable again. Drag the borders between
 the editor/output and graphics/console to resize those panels; double-click a
@@ -186,7 +230,10 @@ Undefined behaviour: null pointer dereference of type 'int' at /project/main.cpp
 | `src/main.js` | Editor, tabs, console panels, canvas rendering, input events |
 | `src/shared.js` | SharedArrayBuffer ring layouts for events and stdin |
 | `src/examples.js` | Starter programs |
-| `src/projects.js` | Browser-local saved project storage and format |
+| `src/projects.js` | Legacy saved project reader (for automatic migration) |
+| `src/workspace.js` | Hierarchical saved files & folders storage in `localStorage` |
+| `src/help.js` | In-app collapsible User Guide drawer content |
+| `public/help/` | Screenshots for the in-app User Guide (`npm run docs:screenshots`) |
 | `public/toolchain/` | WebAssembly toolchain and precompiled headers |
 | `public/coi-serviceworker.js` | Adds COOP/COEP headers on static hosts such as GitHub Pages |
 | `.github/workflows/deploy.yml` | Builds and publishes `dist/` to GitHub Pages |
